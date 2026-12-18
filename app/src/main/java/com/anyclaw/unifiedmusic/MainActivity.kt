@@ -90,7 +90,7 @@ private fun YandexAccountScreen(onBack: () -> Unit) {
         Text("Аккаунт Яндекса", color = Color(0xFFEAE7EE), fontSize = 28.sp)
         Spacer(Modifier.height(8.dp))
         Text(
-            "Скопируй всю ссылку после входа в Яндекс и вставь её ниже. Можно вставить и сам access_token.",
+            "После входа в Яндекс скопируй всю ссылку из адресной строки и вставь её ниже.",
             color = Color(0xFF9896A3),
             fontSize = 15.sp,
         )
@@ -107,7 +107,7 @@ private fun YandexAccountScreen(onBack: () -> Unit) {
             value = input,
             onValueChange = { input = it },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("URL или access_token") },
+            label = { Text("URL после входа в Яндекс") },
             visualTransformation = PasswordVisualTransformation(),
             minLines = 3,
         )
@@ -116,7 +116,7 @@ private fun YandexAccountScreen(onBack: () -> Unit) {
             onClick = {
                 val token = extractToken(input)
                 if (token == null) {
-                    status = "Не найден access_token. Вставь всю ссылку или сам токен."
+                    status = "В этой ссылке нет access_token. Скопируй URL после входа в Яндекс."
                 } else {
                     store.save(token)
                     input = ""
@@ -132,10 +132,7 @@ private fun YandexAccountScreen(onBack: () -> Unit) {
 
 private fun extractToken(value: String): String? {
     val text = value.trim()
-    if (text.isEmpty()) return null
-    if (!text.contains("http", ignoreCase = true) && !text.contains("access_token")) {
-        return text.takeIf { it.length > 20 }
-    }
+    if (text.isEmpty() || !text.contains("http", ignoreCase = true)) return null
     val uri = runCatching { Uri.parse(text) }.getOrNull()
     val fromQuery = uri?.getQueryParameter("access_token")
     val fromFragment = uri?.fragment
