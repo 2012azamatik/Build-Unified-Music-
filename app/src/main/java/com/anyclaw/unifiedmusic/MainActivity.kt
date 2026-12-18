@@ -101,6 +101,7 @@ private fun YandexAccountScreen(onBack: () -> Unit) {
                     .buildUpon()
                     .appendQueryParameter("response_type", "token")
                     .appendQueryParameter("client_id", YANDEX_CLIENT_ID)
+                    .appendQueryParameter("redirect_uri", "https://oauth.yandex.ru/verification_code")
                     .build()
                 context.startActivity(Intent(Intent.ACTION_VIEW, oauthUrl))
             },
