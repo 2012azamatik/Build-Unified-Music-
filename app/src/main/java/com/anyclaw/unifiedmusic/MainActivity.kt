@@ -11,6 +11,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,6 +34,10 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun UnifiedMusicScreen() {
+    var waveMessage by remember {
+        mutableStateOf("Нажми кнопку, чтобы запустить рекомендации")
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = Color(0xFF14151B),
@@ -48,14 +56,16 @@ fun UnifiedMusicScreen() {
             )
 
             Text(
-                text = "Единый музыкальный клиент",
+                text = waveMessage,
                 color = Color(0xFF9896A3),
                 fontSize = 16.sp,
                 modifier = Modifier.padding(top = 8.dp),
             )
 
             Button(
-                onClick = {},
+                onClick = {
+                    waveMessage = "Моя волна запускается…"
+                },
                 modifier = Modifier.padding(top = 24.dp),
             ) {
                 Text("Моя волна")
@@ -63,4 +73,3 @@ fun UnifiedMusicScreen() {
         }
     }
 }
-
