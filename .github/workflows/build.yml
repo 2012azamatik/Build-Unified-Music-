@@ -1,0 +1,65 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      P4A_RELEASE_KEYSTORE: ${{ github.workspace }}/chatllm-release.keystore
+      P4A_RELEASE_KEYALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install Java 17
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openjdk-17-jdk
+          sudo update-alternatives --set java /usr/lib/jvm/java-17-openjdk-amd64/bin/java
+          sudo update-alternatives --set javac /usr/lib/jvm/java-17-openjdk-amd64/bin/javac
+          echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> "$GITHUB_ENV"
+          echo "/usr/lib/jvm/java-17-openjdk-amd64/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get install -y build-essential git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev lld
+          pip install --upgrade pip wheel setuptools
+          pip install buildozer "cython<3"
+
+      - name: Restore release keystore
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_B64"
+          echo "$ANDROID_KEYSTORE_B64" | base64 --decode > "$P4A_RELEASE_KEYSTORE"
+          test -s "$P4A_RELEASE_KEYSTORE"
+
+      - name: First build (downloads SDK/NDK)
+        run: buildozer android debug || true
+
+      - name: Install SDK packages
+        run: |
+          SDK=$HOME/.buildozer/android/platform/android-sdk
+          SM=$(ls $SDK/cmdline-tools/*/bin/sdkmanager $SDK/tools/bin/sdkmanager 2>/dev/null | head -n 1)
+          yes | "$SM" --sdk_root=$SDK --licenses || true
+          yes | "$SM" --sdk_root=$SDK "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
+
+      - name: Build signed release APK
+        run: buildozer android release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: bin/*release*.apk
