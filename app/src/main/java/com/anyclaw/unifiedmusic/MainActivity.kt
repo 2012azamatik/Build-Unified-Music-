@@ -1,6 +1,5 @@
 package com.anyclaw.unifiedmusic
 
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -16,6 +15,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -38,10 +40,8 @@ private const val YANDEX_CLIENT_ID =
     "90816e153f034c5aadf6b885050be22e"
 
 class MainActivity : ComponentActivity() {
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         setContent {
             UnifiedMusicApp()
         }
@@ -50,53 +50,109 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun UnifiedMusicApp() {
-    var accountScreen by remember {
+    var showAccount by remember {
         mutableStateOf(false)
     }
+
+    val context = LocalContext.current
 
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = Color(0xFF14151B)
     ) {
-        if (accountScreen) {
+        if (showAccount) {
             YandexAccountScreen {
-                accountScreen = false
+                showAccount = false
             }
         } else {
-            HomeScreen {
-                accountScreen = true
-            }
+            HomeScreen(
+                onAccounts = {
+                    showAccount = true
+                },
+                onYandexMusic = {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://music.yandex.kz/")
+                        )
+                    )
+                }
+            )
         }
     }
 }
 
 @Composable
 private fun HomeScreen(
-    onAccounts: () -> Unit
+    onAccounts: () -> Unit,
+    onYandexMusic: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
-        verticalArrangement = Arrangement.Center
+        verticalArrangement = Arrangement.Top
     ) {
+        Spacer(Modifier.height(28.dp))
+
         Text(
             text = "Unified Music",
             color = Color(0xFFEAE7EE),
-            fontSize = 30.sp
+            fontSize = 32.sp,
+            fontWeight = FontWeight.Bold
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
         Text(
-            text = "Единый музыкальный клиент",
+            text = "Вся музыка в одном приложении",
             color = Color(0xFF9896A3),
             fontSize = 16.sp
         )
 
-        Spacer(modifier = Modifier.height(28.dp))
+        Spacer(Modifier.height(32.dp))
 
-        Button(
+        Text(
+            text = "Слушать музыку",
+            color = Color(0xFFEAE7EE),
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold
+        )
+
+        Spacer(Modifier.height(16.dp))
+
+        ServiceCard(
+            title = "Яндекс Музыка",
+            subtitle = "Моя волна, плейлисты и рекомендации",
+            buttonText = "Слушать",
+            onClick = onYandexMusic,
+            enabled = true
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        ServiceCard(
+            title = "Spotify",
+            subtitle = "Подключим следующим этапом",
+            buttonText = "Скоро",
+            onClick = {},
+            enabled = false
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        ServiceCard(
+            title = "YouTube Music",
+            subtitle = "Подключим следующим этапом",
+            buttonText = "Скоро",
+            onClick = {},
+            enabled = false
+        )
+
+        Spacer(Modifier.height(28.dp))
+
+        OutlinedButton(
             onClick = onAccounts,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -106,15 +162,57 @@ private fun HomeScreen(
 }
 
 @Composable
+private fun ServiceCard(
+    title: String,
+    subtitle: String,
+    buttonText: String,
+    onClick: () -> Unit,
+    enabled: Boolean
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = Color(0xFF20212A),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp)
+        ) {
+            Text(
+                text = title,
+                color = Color(0xFFEAE7EE),
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Spacer(Modifier.height(5.dp))
+
+            Text(
+                text = subtitle,
+                color = Color(0xFF9896A3),
+                fontSize = 14.sp
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            Button(
+                onClick = onClick,
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(buttonText)
+            }
+        }
+    }
+}
+
+@Composable
 private fun YandexAccountScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-
     val tokenStore = remember {
         YandexTokenStore(context)
     }
-
     val deviceAuth = remember {
         YandexDeviceAuth(YANDEX_CLIENT_ID)
     }
@@ -144,7 +242,8 @@ private fun YandexAccountScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp)
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Top
     ) {
         Row(
             modifier = Modifier.fillMaxWidth()
@@ -155,9 +254,7 @@ private fun YandexAccountScreen(
                 Text("Назад")
             }
 
-            Spacer(
-                modifier = Modifier.weight(1f)
-            )
+            Spacer(Modifier.weight(1f))
 
             OutlinedButton(
                 onClick = {
@@ -170,7 +267,7 @@ private fun YandexAccountScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(Modifier.height(24.dp))
 
         Text(
             text = "Вход в Яндекс Музыку",
@@ -178,7 +275,7 @@ private fun YandexAccountScreen(
             fontSize = 28.sp
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(Modifier.height(12.dp))
 
         Text(
             text = "Нажми кнопку. Приложение покажет код и откроет страницу Яндекса.",
@@ -186,7 +283,7 @@ private fun YandexAccountScreen(
             fontSize = 16.sp
         )
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(Modifier.height(20.dp))
 
         Button(
             enabled = !loading,
@@ -206,7 +303,7 @@ private fun YandexAccountScreen(
                             ) as ClipboardManager
 
                         clipboard.setPrimaryClip(
-                            ClipData.newPlainText(
+                            android.content.ClipData.newPlainText(
                                 "Yandex code",
                                 code
                             )
@@ -219,17 +316,17 @@ private fun YandexAccountScreen(
                             )
                         )
                     },
-                    onStatus = {
-                        status = it
+                    onStatus = { message ->
+                        status = message
                     },
                     onSuccess = { token ->
                         tokenStore.save(token)
                         loading = false
                         status = "Яндекс подключён на этом телефоне"
                     },
-                    onError = {
+                    onError = { message ->
                         loading = false
-                        status = it
+                        status = message
                     }
                 )
             },
@@ -239,7 +336,7 @@ private fun YandexAccountScreen(
         }
 
         userCode?.let { code ->
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(Modifier.height(20.dp))
 
             Text(
                 text = "Код скопирован в буфер обмена:",
@@ -254,7 +351,7 @@ private fun YandexAccountScreen(
                 fontWeight = FontWeight.Bold
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(Modifier.height(8.dp))
 
             OutlinedButton(
                 onClick = {
@@ -266,11 +363,11 @@ private fun YandexAccountScreen(
                     )
                 }
             ) {
-                Text("Открыть ya.ru/device ещё раз")
+                Text("Открыть страницу Яндекса ещё раз")
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(Modifier.height(20.dp))
 
         Text(
             text = status,
