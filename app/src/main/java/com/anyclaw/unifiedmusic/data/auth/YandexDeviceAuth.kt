@@ -2,7 +2,6 @@ package com.anyclaw.unifiedmusic.data.auth
 
 import android.os.Handler
 import android.os.Looper
-import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -23,91 +22,94 @@ class YandexDeviceAuth(
             try {
                 val deviceId = UUID.randomUUID().toString()
 
-                val codeJson = post(
-                    "https://build-unified-music.onrender.com/token",
-                    mapOf(
+                val codeResponse = post(
+                    "https://oauth.yandex.com/device/code",
+                    form(
                         "client_id" to clientId,
                         "device_id" to deviceId,
                         "device_name" to "Unified Music Android"
                     )
                 )
 
-                val codeObject = JSONObject(codeJson)
-
-                val deviceCode = codeObject.optString("device_code")
-                val userCode = codeObject.optString("user_code")
-                val verificationUrl = codeObject.optString(
-                    "verification_url",
-                    "https://oauth.yandex.ru/device"
-                )
-                val interval = codeObject.optLong("interval", 5L)
-                val expiresIn = codeObject.optLong("expires_in", 300L)
-
-                if (deviceCode.isEmpty() || userCode.isEmpty()) {
-                    throw Exception(
-                        codeObject.optString(
-                            "error_description",
-                            "Яндекс не выдал код"
-                        )
+                val deviceCode = jsonValue(codeResponse, "device_code")
+                    ?: throw IllegalStateException(
+                        "Яндекс не выдал код: $codeResponse"
                     )
-                }
 
-                main {
+                val userCode = jsonValue(codeResponse, "user_code")
+                    ?: throw IllegalStateException(
+                        "Яндекс не выдал пользовательский код: $codeResponse"
+                    )
+
+                val verificationUrl = jsonValue(
+                    codeResponse,
+                    "verification_url"
+                ) ?: "https://oauth.yandex.com/device"
+
+                val interval = jsonValue(
+                    codeResponse,
+                    "interval"
+                )?.toLongOrNull() ?: 5L
+
+                val expiresIn = jsonValue(
+                    codeResponse,
+                    "expires_in"
+                )?.toLongOrNull() ?: 600L
+
+                onMain {
                     onCode(userCode, verificationUrl)
                     onStatus("Ожидаем подтверждения в Яндексе…")
                 }
 
-                var token: String? = null
-                val attempts = (expiresIn / interval).toInt()
+                val attempts = (expiresIn / interval)
+                    .toInt()
+                    .coerceAtMost(120)
 
                 repeat(attempts) {
-                    if (token != null) return@repeat
-
                     Thread.sleep(interval * 1000L)
 
-                    val tokenJson = post(
-                        "https://oauth.yandex.ru/token",
-                        mapOf(
-                            "grant_type" to "device_code",
-                            "code" to deviceCode,
-                            "client_id" to clientId
+                    val tokenResponse = post(
+                        "https://build-unified-music.onrender.com/token",
+                        form(
+                            "device_code" to deviceCode
                         )
                     )
 
-                    val tokenObject = JSONObject(tokenJson)
-                    val receivedToken =
-                        tokenObject.optString("access_token")
+                    val token = jsonValue(
+                        tokenResponse,
+                        "access_token"
+                    )
 
-                    if (receivedToken.isNotEmpty()) {
-                        token = receivedToken
-                        return@repeat
+                    if (!token.isNullOrBlank()) {
+                        onMain {
+                            onSuccess(token)
+                        }
+                        return@Thread
                     }
 
-                    val error = tokenObject.optString("error")
+                    val error = jsonValue(
+                        tokenResponse,
+                        "error"
+                    )
 
                     if (
-                        error.isNotEmpty() &&
                         error != "authorization_pending" &&
                         error != "slow_down"
                     ) {
-                        throw Exception(
-                            tokenObject.optString(
-                                "error_description",
-                                "Ошибка получения токена"
-                            )
+                        throw IllegalStateException(
+                            jsonValue(
+                                tokenResponse,
+                                "error_description"
+                            ) ?: tokenResponse
                         )
                     }
                 }
 
-                if (token.isNullOrEmpty()) {
-                    throw Exception("Время входа истекло")
-                }
-
-                main {
-                    onSuccess(token!!)
-                }
+                throw IllegalStateException(
+                    "Время ожидания входа истекло"
+                )
             } catch (error: Exception) {
-                main {
+                onMain {
                     onError(
                         error.message ?: "Ошибка авторизации"
                     )
@@ -118,27 +120,23 @@ class YandexDeviceAuth(
 
     private fun post(
         address: String,
-        values: Map<String, String>
+        body: String
     ): String {
-        val connection =
-            URL(address).openConnection() as HttpURLConnection
+        val connection = URL(address)
+            .openConnection() as HttpURLConnection
 
         connection.requestMethod = "POST"
         connection.doOutput = true
-        connection.connectTimeout = 15000
-        connection.readTimeout = 15000
+        connection.connectTimeout = 20_000
+        connection.readTimeout = 20_000
+
         connection.setRequestProperty(
             "Content-Type",
             "application/x-www-form-urlencoded"
         )
 
-        val body = values.entries.joinToString("&") {
-            "${URLEncoder.encode(it.key, "UTF-8")}=" +
-                URLEncoder.encode(it.value, "UTF-8")
-        }
-
         connection.outputStream.use {
-            it.write(body.toByteArray())
+            it.write(body.toByteArray(Charsets.UTF_8))
         }
 
         val stream =
@@ -153,7 +151,41 @@ class YandexDeviceAuth(
         }
     }
 
-    private fun main(action: () -> Unit) {
-        mainHandler.post(action)
+    private fun form(
+        vararg values: Pair<String, String>
+    ): String {
+        return values.joinToString("&") {
+            val key = URLEncoder.encode(
+                it.first,
+                "UTF-8"
+            )
+
+            val value = URLEncoder.encode(
+                it.second,
+                "UTF-8"
+            )
+
+            "$key=$value"
+        }
+    }
+
+    private fun jsonValue(
+        json: String,
+        key: String
+    ): String? {
+        val pattern = (
+            "\"${Regex.escape(key)}\"\\s*:\\s*\"([^\"]*)\""
+        ).toRegex()
+
+        return pattern
+            .find(json)
+            ?.groupValues
+            ?.getOrNull(1)
+    }
+
+    private fun onMain(
+        block: () -> Unit
+    ) {
+        mainHandler.post(block)
     }
 }
