@@ -1,5 +1,8 @@
 package com.anyclaw.unifiedmusic
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -15,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,124 +28,254 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anyclaw.unifiedmusic.data.auth.YandexDeviceAuth
 import com.anyclaw.unifiedmusic.data.auth.YandexTokenStore
 
+private const val YANDEX_CLIENT_ID =
+    "90816e153f034c5aadf6b885050be22e"
+
 class MainActivity : ComponentActivity() {
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { UnifiedMusicApp() }
+
+        setContent {
+            UnifiedMusicApp()
+        }
     }
 }
 
 @Composable
 private fun UnifiedMusicApp() {
-    var showAccount by remember { mutableStateOf(false) }
-    Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF14151B)) {
-        if (showAccount) YandexAccountScreen { showAccount = false }
-        else HomeScreen { showAccount = true }
+    var accountScreen by remember {
+        mutableStateOf(false)
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Color(0xFF14151B)
+    ) {
+        if (accountScreen) {
+            YandexAccountScreen {
+                accountScreen = false
+            }
+        } else {
+            HomeScreen {
+                accountScreen = true
+            }
+        }
     }
 }
 
 @Composable
-private fun HomeScreen(onAccounts: () -> Unit) {
+private fun HomeScreen(
+    onAccounts: () -> Unit
+) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center
     ) {
-        Text("Unified Music", color = Color(0xFFEAE7EE), fontSize = 30.sp)
-        Spacer(Modifier.height(8.dp))
-        Text("Единый музыкальный клиент", color = Color(0xFF9896A3), fontSize = 16.sp)
-        Spacer(Modifier.height(28.dp))
-        Button(onClick = onAccounts, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "Unified Music",
+            color = Color(0xFFEAE7EE),
+            fontSize = 30.sp
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+            text = "Единый музыкальный клиент",
+            color = Color(0xFF9896A3),
+            fontSize = 16.sp
+        )
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        Button(
+            onClick = onAccounts,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Text("Аккаунты")
         }
     }
 }
 
 @Composable
-private fun YandexAccountScreen(onBack: () -> Unit) {
+private fun YandexAccountScreen(
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
-    val store = remember { YandexTokenStore(context) }
-    var input by remember { mutableStateOf("") }
+
+    val tokenStore = remember {
+        YandexTokenStore(context)
+    }
+
+    val deviceAuth = remember {
+        YandexDeviceAuth(YANDEX_CLIENT_ID)
+    }
+
+    var userCode by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var verificationUrl by remember {
+        mutableStateOf("https://oauth.yandex.ru/device")
+    }
+
     var status by remember {
-        mutableStateOf(if (store.read() == null) "Токен ещё не сохранён" else "Токен сохранён на этом телефоне")
+        mutableStateOf(
+            if (tokenStore.read() == null) {
+                "Вход ещё не выполнен"
+            } else {
+                "Яндекс подключён на этом телефоне"
+            }
+        )
+    }
+
+    var loading by remember {
+        mutableStateOf(false)
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Top,
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp)
     ) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = onBack) { Text("Назад") }
-            Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = {
-                store.clear()
-                input = ""
-                status = "Токен удалён с этого телефона"
-            }) { Text("Выйти") }
+        Row(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedButton(
+                onClick = onBack
+            ) {
+                Text("Назад")
+            }
+
+            Spacer(
+                modifier = Modifier.weight(1f)
+            )
+
+            OutlinedButton(
+                onClick = {
+                    tokenStore.clear()
+                    userCode = null
+                    status = "Яндекс отключён"
+                }
+            ) {
+                Text("Выйти")
+            }
         }
 
-        Spacer(Modifier.height(24.dp))
-        Text("Аккаунт Яндекса", color = Color(0xFFEAE7EE), fontSize = 28.sp)
-        Spacer(Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(24.dp))
+
         Text(
-            "После входа в Яндекс скопируй всю ссылку из адресной строки и вставь её ниже.",
+            text = "Вход в Яндекс Музыку",
+            color = Color(0xFFEAE7EE),
+            fontSize = 28.sp
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Text(
+            text = "Нажми кнопку. Приложение покажет код и откроет страницу Яндекса.",
             color = Color(0xFF9896A3),
-            fontSize = 15.sp,
+            fontSize = 16.sp
         )
-        Spacer(Modifier.height(20.dp))
-        Button(
-            onClick = {
-                val oauthUrl = Uri.parse("https://oauth.yandex.ru/authorize")
-                    .buildUpon()
-                    .appendQueryParameter("response_type", "token")
-                    .appendQueryParameter("client_id", YANDEX_CLIENT_ID)
-                    .appendQueryParameter("redirect_uri", "https://oauth.yandex.ru/verification_code")
-                    .build()
-                context.startActivity(Intent(Intent.ACTION_VIEW, oauthUrl))
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Получить токен в браузере") }
 
-        Spacer(Modifier.height(16.dp))
-        OutlinedTextField(
-            value = input,
-            onValueChange = { input = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("URL после входа в Яндекс") },
-            visualTransformation = PasswordVisualTransformation(),
-            minLines = 3,
-        )
-        Spacer(Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(20.dp))
+
         Button(
+            enabled = !loading,
             onClick = {
-                val token = extractToken(input)
-                if (token == null) {
-                    status = "В этой ссылке нет access_token. Скопируй URL после входа в Яндекс."
-                } else {
-                    store.save(token)
-                    input = ""
-                    status = "Токен сохранён только на этом телефоне"
+                loading = true
+                userCode = null
+                status = "Получаем код…"
+
+                deviceAuth.start(
+                    onCode = { code, url ->
+                        userCode = code
+                        verificationUrl = url
+
+                        val clipboard =
+                            context.getSystemService(
+                                Context.CLIPBOARD_SERVICE
+                            ) as ClipboardManager
+
+                        clipboard.setPrimaryClip(
+                            ClipData.newPlainText(
+                                "Yandex code",
+                                code
+                            )
+                        )
+
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(url)
+                            )
+                        )
+                    },
+                    onStatus = {
+                        status = it
+                    },
+                    onSuccess = { token ->
+                        tokenStore.save(token)
+                        loading = false
+                        status = "Яндекс подключён на этом телефоне"
+                    },
+                    onError = {
+                        loading = false
+                        status = it
+                    }
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Войти через Яндекс ID")
+        }
+
+        userCode?.let { code ->
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Text(
+                text = "Код скопирован в буфер обмена:",
+                color = Color(0xFF9AC5C5),
+                fontSize = 15.sp
+            )
+
+            Text(
+                text = code,
+                color = Color(0xFFEAE7EE),
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(verificationUrl)
+                        )
+                    )
                 }
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Сохранить токен") }
-        Spacer(Modifier.height(16.dp))
-        Text(status, color = Color(0xFF9AC5C5), fontSize = 15.sp)
+            ) {
+                Text("Открыть ya.ru/device ещё раз")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Text(
+            text = status,
+            color = Color(0xFF9AC5C5),
+            fontSize = 15.sp
+        )
     }
-}
-
-private const val YANDEX_CLIENT_ID = "90816e153f034c5aadf6b885050be22e"
-
-private fun extractToken(value: String): String? {
-    val text = value.trim()
-    if (text.isEmpty() || !text.contains("http", ignoreCase = true)) return null
-    val uri = runCatching { Uri.parse(text) }.getOrNull()
-    val fromQuery = uri?.getQueryParameter("access_token")
-    val fromFragment = uri?.fragment
-        ?.let { Uri.parse("https://local/?$it").getQueryParameter("access_token") }
-    return (fromQuery ?: fromFragment)?.takeIf { it.isNotBlank() }
 }
