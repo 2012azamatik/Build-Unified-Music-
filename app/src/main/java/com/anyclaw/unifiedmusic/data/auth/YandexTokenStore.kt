@@ -1,68 +1,146 @@
 package com.anyclaw.unifiedmusic.data.auth
 
-import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
-import java.nio.charset.StandardCharsets
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+import android.os.Handler
+import android.os.Looper
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
 
-class YandexTokenStore(context: Context) {
-    private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+class YandexDeviceAuth(
+    private val clientId: String
+) {
+    private val handler = Handler(Looper.getMainLooper())
 
-    fun save(token: String) {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val encrypted = cipher.doFinal(token.trim().toByteArray(StandardCharsets.UTF_8))
-        preferences.edit()
-            .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .putString(KEY_VALUE, Base64.encodeToString(encrypted, Base64.NO_WRAP))
-            .apply()
+    fun start(
+        onCode: (String, String) -> Unit,
+        onStatus: (String) -> Unit,
+        onSuccess: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        Thread {
+            try {
+                val deviceId = UUID.randomUUID().toString()
+
+                val response = post(
+                    "https://oauth.yandex.ru/device/code",
+                    form(
+                        "client_id" to clientId,
+                        "device_id" to deviceId,
+                        "device_name" to "Unified Music Android"
+                    )
+                )
+
+                val deviceCode = value(response, "device_code")
+                    ?: throw Exception("Код устройства не получен")
+
+                val userCode = value(response, "user_code")
+                    ?: throw Exception("Код пользователя не получен")
+
+                val verificationUrl =
+                    value(response, "verification_url")
+                        ?: "https://oauth.yandex.ru/device"
+
+                val interval =
+                    value(response, "interval")?.toLongOrNull() ?: 5L
+
+                val expiresIn =
+                    value(response, "expires_in")?.toLongOrNull() ?: 300L
+
+                main { onCode(userCode, verificationUrl) }
+                main { onStatus("Ожидаем подтверждения в Яндексе…") }
+
+                repeat((expiresIn / interval).toInt()) {
+                    Thread.sleep(interval * 1000)
+
+                    val tokenResponse = post(
+                        "https://oauth.yandex.ru/token",
+                        form(
+                            "grant_type" to "device_code",
+                            "code" to deviceCode,
+                            "client_id" to clientId
+                        )
+                    )
+
+                    val token = value(tokenResponse, "access_token")
+
+                    if (!token.isNullOrBlank()) {
+                        main { onSuccess(token) }
+                        return@Thread
+                    }
+
+                    val error = value(tokenResponse, "error")
+
+                    if (error != "authorization_pending" &&
+                        error != "slow_down"
+                    ) {
+                        throw Exception(
+                            value(tokenResponse, "error_description")
+                                ?: "Ошибка авторизации"
+                        )
+                    }
+                }
+
+                throw Exception("Время входа истекло")
+            } catch (e: Exception) {
+                main {
+                    onError(e.message ?: "Ошибка авторизации")
+                }
+            }
+        }.start()
     }
 
-    fun read(): String? {
-        val iv = preferences.getString(KEY_IV, null) ?: return null
-        val value = preferences.getString(KEY_VALUE, null) ?: return null
-        return runCatching {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                getOrCreateKey(),
-                GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)),
-            )
-            String(cipher.doFinal(Base64.decode(value, Base64.NO_WRAP)), StandardCharsets.UTF_8)
-        }.getOrNull()
-    }
+    private fun post(url: String, body: String): String {
+        val connection =
+            URL(url).openConnection() as HttpURLConnection
 
-    fun clear() = preferences.edit().clear().apply()
-
-    private fun getOrCreateKey(): SecretKey {
-        val keyStore = java.security.KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(true)
-                .build(),
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.connectTimeout = 15000
+        connection.readTimeout = 15000
+        connection.setRequestProperty(
+            "Content-Type",
+            "application/x-www-form-urlencoded"
         )
-        return generator.generateKey()
+
+        connection.outputStream.use {
+            it.write(body.toByteArray())
+        }
+
+        val stream =
+            if (connection.responseCode in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+
+        return stream.bufferedReader().use {
+            it.readText()
+        }
     }
 
-    private companion object {
-        const val PREFERENCES = "yandex_account_storage"
-        const val KEY_ALIAS = "unified_music_yandex_token"
-        const val KEY_IV = "token_iv"
-        const val KEY_VALUE = "token_value"
-        const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private fun form(
+        vararg values: Pair<String, String>
+    ): String {
+        return values.joinToString("&") {
+            "${URLEncoder.encode(it.first, "UTF-8")}=" +
+                URLEncoder.encode(it.second, "UTF-8")
+        }
+    }
+
+    private fun value(
+        json: String,
+        key: String
+    ): String? {
+        val regex =
+            "\"$key\"\\s*:\\s*\"([^\"]*)\"".toRegex()
+
+        return regex.find(json)
+            ?.groupValues
+            ?.getOrNull(1)
+    }
+
+    private fun main(block: () -> Unit) {
+        handler.post(block)
     }
 }
