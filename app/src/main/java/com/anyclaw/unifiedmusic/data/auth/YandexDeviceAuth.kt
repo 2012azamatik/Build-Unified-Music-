@@ -24,7 +24,7 @@ class YandexDeviceAuth(
                 val deviceId = UUID.randomUUID().toString()
 
                 val codeJson = post(
-                    "https://oauth.yandex.ru/device/code",
+                    "https://build-unified-music.onrender.com/token",
                     mapOf(
                         "client_id" to clientId,
                         "device_id" to deviceId,
