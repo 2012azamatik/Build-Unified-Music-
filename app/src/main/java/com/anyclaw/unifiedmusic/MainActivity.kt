@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.LinearEasing
@@ -62,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.anyclaw.unifiedmusic.data.auth.YandexDeviceAuth
 import com.anyclaw.unifiedmusic.data.auth.YandexTokenStore
 
@@ -80,12 +84,17 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun UnifiedMusicApp() {
-    val context = LocalContext.current
     var showAccount by remember { mutableStateOf(false) }
+    var showYandexMusic by remember { mutableStateOf(false) }
     var tab by remember { mutableStateOf(0) }
 
     if (showAccount) {
         YandexAccountScreen { showAccount = false }
+        return
+    }
+
+    if (showYandexMusic) {
+        YandexMusicScreen { showYandexMusic = false }
         return
     }
 
@@ -95,9 +104,7 @@ private fun UnifiedMusicApp() {
                 when (tab) {
                     0 -> HomeScreen(
                         onAccounts = { showAccount = true },
-                        onYandex = {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://music.yandex.kz/")))
-                        },
+                        onYandex = { showYandexMusic = true },
                     )
                     1 -> SearchScreen()
                     2 -> LibraryScreen()
@@ -121,6 +128,49 @@ private fun UnifiedMusicApp() {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun YandexMusicScreen(onBack: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF111219))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(onClick = onBack) {
+                Text("Назад")
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "Яндекс Музыка",
+                color = TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                WebView(context).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.loadsImagesAutomatically = true
+                    settings.allowContentAccess = true
+                    settings.userAgentString = settings.userAgentString + " UnifiedMusicAndroid"
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    webViewClient = WebViewClient()
+                    loadUrl("https://music.yandex.kz/")
+                }
+            },
+        )
     }
 }
 
