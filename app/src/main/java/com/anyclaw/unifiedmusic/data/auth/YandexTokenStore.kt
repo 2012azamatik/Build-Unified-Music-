@@ -1,112 +1,171 @@
 package com.anyclaw.unifiedmusic.data.auth
 
-import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
-import java.nio.charset.StandardCharsets
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+import android.os.Handler
+import android.os.Looper
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
 
-class YandexTokenStore(context: Context) {
+class YandexDeviceAuth(
+    private val clientId: String
+) {
+    private val handler = Handler(Looper.getMainLooper())
 
-    private val preferences =
-        context.getSharedPreferences(
-            "yandex_account_storage",
-            Context.MODE_PRIVATE
-        )
+    fun start(
+        onCode: (String, String) -> Unit,
+        onStatus: (String) -> Unit,
+        onSuccess: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        Thread {
+            try {
+                val deviceId = UUID.randomUUID().toString()
 
-    fun save(token: String) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.ENCRYPT_MODE,
-            getOrCreateKey()
-        )
-
-        val encrypted = cipher.doFinal(
-            token.toByteArray(StandardCharsets.UTF_8)
-        )
-
-        preferences.edit()
-            .putString(
-                "iv",
-                Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-            )
-            .putString(
-                "token",
-                Base64.encodeToString(encrypted, Base64.NO_WRAP)
-            )
-            .apply()
-    }
-
-    fun read(): String? {
-        val iv = preferences.getString("iv", null)
-            ?: return null
-
-        val encrypted = preferences.getString("token", null)
-            ?: return null
-
-        return runCatching {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                getOrCreateKey(),
-                GCMParameterSpec(
-                    128,
-                    Base64.decode(iv, Base64.NO_WRAP)
+                val codeResponse = post(
+                    "https://oauth.yandex.ru/device/code",
+                    form(
+                        "client_id" to clientId,
+                        "device_id" to deviceId,
+                        "device_name" to "Unified Music Android"
+                    )
                 )
-            )
 
-            val bytes = cipher.doFinal(
-                Base64.decode(encrypted, Base64.NO_WRAP)
-            )
+                val deviceCode = jsonValue(codeResponse, "device_code")
+                    ?: throw Exception("Код устройства не получен")
 
-            String(bytes, StandardCharsets.UTF_8)
-        }.getOrNull()
-    }
+                val userCode = jsonValue(codeResponse, "user_code")
+                    ?: throw Exception("Код пользователя не получен")
 
-    fun clear() {
-        preferences.edit().clear().apply()
-    }
+                val verificationUrl =
+                    jsonValue(codeResponse, "verification_url")
+                        ?: "https://oauth.yandex.ru/device"
 
-    private fun getOrCreateKey(): SecretKey {
-        val keyStore = java.security.KeyStore
-            .getInstance("AndroidKeyStore")
-            .apply {
-                load(null)
+                val interval =
+                    jsonValue(codeResponse, "interval")?.toLongOrNull() ?: 5L
+
+                val expiresIn =
+                    jsonValue(codeResponse, "expires_in")?.toLongOrNull() ?: 300L
+
+                main {
+                    onCode(userCode, verificationUrl)
+                    onStatus("Ожидаем подтверждения в Яндексе…")
+                }
+
+                var tokenFound = false
+                val attempts = (expiresIn / interval).toInt()
+
+                for (i in 0 until attempts) {
+                    Thread.sleep(interval * 1000L)
+
+                    val tokenResponse = post(
+                        "https://oauth.yandex.ru/token",
+                        form(
+                            "grant_type" to "device_code",
+                            "code" to deviceCode,
+                            "client_id" to clientId
+                        )
+                    )
+
+                    val token = jsonValue(
+                        tokenResponse,
+                        "access_token"
+                    )
+
+                    if (!token.isNullOrBlank()) {
+                        tokenFound = true
+                        main {
+                            onSuccess(token)
+                        }
+                        break
+                    }
+
+                    val error = jsonValue(
+                        tokenResponse,
+                        "error"
+                    )
+
+                    if (
+                        error != "authorization_pending" &&
+                        error != "slow_down"
+                    ) {
+                        throw Exception(
+                            jsonValue(
+                                tokenResponse,
+                                "error_description"
+                            ) ?: "Ошибка авторизации"
+                        )
+                    }
+                }
+
+                if (!tokenFound) {
+                    throw Exception("Время входа истекло")
+                }
+            } catch (e: Exception) {
+                main {
+                    onError(e.message ?: "Ошибка авторизации")
+                }
             }
+        }.start()
+    }
 
-        val oldKey =
-            keyStore.getKey(
-                "unified_music_yandex_token",
-                null
-            ) as? SecretKey
+    private fun post(
+        url: String,
+        body: String
+    ): String {
+        val connection =
+            URL(url).openConnection() as HttpURLConnection
 
-        if (oldKey != null) {
-            return oldKey
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.connectTimeout = 15000
+        connection.readTimeout = 15000
+
+        connection.setRequestProperty(
+            "Content-Type",
+            "application/x-www-form-urlencoded"
+        )
+
+        connection.outputStream.use {
+            it.write(body.toByteArray())
         }
 
-        val generator = KeyGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_AES,
-            "AndroidKeyStore"
-        )
+        val stream =
+            if (connection.responseCode in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
 
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                "unified_music_yandex_token",
-                KeyProperties.PURPOSE_ENCRYPT or
-                    KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(
-                    KeyProperties.ENCRYPTION_PADDING_NONE
-                )
-                .build()
-        )
+        return stream.bufferedReader().use {
+            it.readText()
+        }
+    }
 
-        return generator.generateKey()
+    private fun form(
+        vararg values: Pair<String, String>
+    ): String {
+        return values.joinToString("&") {
+            "${URLEncoder.encode(it.first, "UTF-8")}=" +
+                URLEncoder.encode(it.second, "UTF-8")
+        }
+    }
+
+    private fun jsonValue(
+        json: String,
+        key: String
+    ): String? {
+        val regex =
+            "\"$key\"\\s*:\\s*\"([^\"]*)\"".toRegex()
+
+        return regex.find(json)
+            ?.groupValues
+            ?.getOrNull(1)
+    }
+
+    private fun main(
+        block: () -> Unit
+    ) {
+        handler.post(block)
     }
 }
