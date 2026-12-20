@@ -36,7 +36,7 @@ android {
 
     packaging {
         resources {
-            excludes += ["META-INF/AL2.txt", "META-INF/assembly.txt", "META-INF/notice.html"]
+            excludes += listOf("META-INF/AL2.txt", "META-INF/assembly.txt", "META-INF/notice.html")
         }
     }
 }
