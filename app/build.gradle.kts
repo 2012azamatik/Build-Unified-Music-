@@ -58,7 +58,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.2.0")
     implementation("androidx.media3:media3-ui:1.2.0")
     implementation("androidx.media3:media3-session:1.2.0")
-    implementation("androidx.media3:media3-artifact:1.2.0")
 
     implementation("androidx.datastore:datastore-preferences:1.0.0")
     implementation("androidx.browser:browser:1.6.0")
@@ -68,6 +67,6 @@ dependencies {
     implementation("io.ktor:ktor-client-core:2.3.7")
     implementation("com.google.code.gson:gson:2.10.1")
     implementation("com.jakewharton.timber:timber:5.0.1")
-    implementation("com.squareup.flexbox:flexbox:3.0.0")
+    implementation("com.google.android.flexbox:flexbox:3.0.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
