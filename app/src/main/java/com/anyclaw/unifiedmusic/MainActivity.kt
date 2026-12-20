@@ -9,7 +9,9 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -36,6 +38,9 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -47,10 +52,13 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,8 +74,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
 import com.anyclaw.unifiedmusic.data.auth.YandexDeviceAuth
 import com.anyclaw.unifiedmusic.data.auth.YandexTokenStore
+import kotlinx.coroutines.delay
 
 private const val YANDEX_CLIENT_ID = "90816e153f034c5aadf6b885050be22e"
 private val TextPrimary = Color(0xFFF4F0F8)
@@ -86,6 +97,7 @@ class MainActivity : ComponentActivity() {
 private fun UnifiedMusicApp() {
     var showAccount by remember { mutableStateOf(false) }
     var showYandexMusic by remember { mutableStateOf(false) }
+    var showPlayer by remember { mutableStateOf(false) }
     var tab by remember { mutableStateOf(0) }
 
     if (showAccount) {
@@ -98,6 +110,11 @@ private fun UnifiedMusicApp() {
         return
     }
 
+    if (showPlayer) {
+        NativePlayerScreen { showPlayer = false }
+        return
+    }
+
     SoftBackground {
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f)) {
@@ -105,6 +122,7 @@ private fun UnifiedMusicApp() {
                     0 -> HomeScreen(
                         onAccounts = { showAccount = true },
                         onYandex = { showYandexMusic = true },
+                        onPlayer = { showPlayer = true },
                     )
                     1 -> SearchScreen()
                     2 -> LibraryScreen()
@@ -192,7 +210,7 @@ private fun SoftBackground(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun HomeScreen(onAccounts: () -> Unit, onYandex: () -> Unit) {
+private fun HomeScreen(onAccounts: () -> Unit, onYandex: () -> Unit, onPlayer: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -223,6 +241,12 @@ private fun HomeScreen(onAccounts: () -> Unit, onYandex: () -> Unit) {
                     Spacer(Modifier.width(5.dp))
                     Text("Слушать")
                 }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = onPlayer) {
+                    Icon(Icons.Default.MusicNote, null)
+                    Spacer(Modifier.width(5.dp))
+                    Text("Открыть нативный плеер")
+                }
             }
         }
         Spacer(Modifier.height(26.dp))
@@ -233,6 +257,8 @@ private fun HomeScreen(onAccounts: () -> Unit, onYandex: () -> Unit) {
         ServiceCard("Spotify", "Подключим следующим этапом", "Скоро", {}, false)
         Spacer(Modifier.height(10.dp))
         ServiceCard("YouTube Music", "Подключим следующим этапом", "Скоро", {}, false)
+        Spacer(Modifier.height(10.dp))
+        ServiceCard("Локальная музыка", "MP3 и другие аудиофайлы с телефона", "Выбрать трек", onPlayer, true)
     }
 }
 
@@ -348,52 +374,91 @@ private fun ServiceCard(title: String, subtitle: String, buttonText: String, onC
 }
 
 @Composable
-private fun YandexAccountScreen(onBack: () -> Unit) {
+private fun NativePlayerScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val tokenStore = remember { YandexTokenStore(context) }
-    val deviceAuth = remember { YandexDeviceAuth(YANDEX_CLIENT_ID) }
-    var userCode by remember { mutableStateOf<String?>(null) }
-    var verificationUrl by remember { mutableStateOf("https://oauth.yandex.ru/device") }
-    var status by remember { mutableStateOf(if (tokenStore.read() == null) "Вход ещё не выполнен" else "Яндекс подключён на этом телефоне") }
-    var loading by remember { mutableStateOf(false) }
+    val player = remember { ExoPlayer.Builder(context).build() }
+    var trackTitle by remember { mutableStateOf("Трек не выбран") }
+    var urlText by remember { mutableStateOf("") }
+    var isPlaying by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableStateOf(0L) }
+    var durationMs by remember { mutableStateOf(0L) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Spacer(Modifier.height(18.dp))
-        Row(Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = onBack) { Text("Назад") }
-            Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = { tokenStore.clear(); userCode = null; status = "Яндекс отключён" }) { Text("Выйти") }
-        }
-        Spacer(Modifier.height(24.dp))
-        Text("Вход в Яндекс Музыку", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-        Text("Нажми кнопку. Приложение покажет код и откроет страницу Яндекса.", color = TextSecondary, fontSize = 16.sp)
-        Spacer(Modifier.height(20.dp))
-        Button(enabled = !loading, onClick = {
-            loading = true
-            userCode = null
-            status = "Получаем код…"
-            deviceAuth.start(
-                onCode = { code, url ->
-                    userCode = code
-                    verificationUrl = url
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Yandex code", code))
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                },
-                onStatus = { status = it },
-                onSuccess = { token -> tokenStore.save(token); loading = false; status = "Яндекс подключён на этом телефоне" },
-                onError = { loading = false; status = it },
-            )
-        }, modifier = Modifier.fillMaxWidth()) { Text("Войти через Яндекс ID") }
-        userCode?.let { code ->
-            Spacer(Modifier.height(20.dp))
-            Text("Код скопирован в буфер обмена:", color = Color(0xFF9AC5C5), fontSize = 15.sp)
-            Text(code, color = TextPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(verificationUrl))) }) { Text("Открыть страницу Яндекса ещё раз") }
-        }
-        Spacer(Modifier.height(20.dp))
-        Text(status, color = Color(0xFF9AC5C5), fontSize = 15.sp)
+    fun playUri(uri: Uri, title: String) {
+        player.setMediaItem(MediaItem.fromUri(uri))
+        player.prepare()
+        player.play()
+        trackTitle = title
     }
-}
+
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            } catch (_: SecurityException) {
+                // Некоторые файловые менеджеры не дают постоянное разрешение.
+                // Разовое разрешение всё равно достаточно для текущего запуска.
+            }
+            playUri(uri, uri.lastPathSegment ?: "Выбранный трек")
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+
+    LaunchedEffect(player) {
+        while (true) {
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+            durationMs = player.duration.coerceAtLeast(0L)
+            isPlaying = player.isPlaying
+            delay(400)
+        }
+    }
+
+    SoftBackground {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+        ) {
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = onBack) { Text("Назад") }
+            Spacer(Modifier.height(22.dp))
+            Text("Мой плеер", color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text("Слушай MP3 с телефона или разрешённую аудиоссылку", color = TextSecondary, fontSize = 15.sp)
+            Spacer(Modifier.height(22.dp))
+
+            Surface(
+                Modifier.fillMaxWidth().height(250.dp),
+                RoundedCornerShape(28.dp),
+                Color.Transparent,
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF6A4BA8), Color(0xFFB994FF), Color(0xFF4F8FA3)),
+                            ),
+                        )
+                        .padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(72.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text("Unified Music", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("Нативное воспроизведение", color = Color(0xFFEDE5FF), fontSize = 14.sp)
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Text(trackTitle, color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(
