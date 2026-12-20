@@ -1,7 +1,7 @@
 plugins {
     id("com.android.application")
     kotlin("android")
-    kotlin("parcelize")
+    id("org.jetbrains.kotlin.plugin.parcelize")
 }
 
 android {
