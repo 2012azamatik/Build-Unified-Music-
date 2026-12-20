@@ -1,13 +1,16 @@
 // -------------------  build.gradle.kts (корневой)  -------------------
 plugins {
-    // Плагины, которые нужны всем модулям проекта
+    // Плагины, которые могут быть применены к проекту/модулям
+    //  • id – уникальный идентификатор плагина
+    //  • version – требуемая версия
+    //  • apply – true / false (применять сразу или только объявлять)
     id("org.jetbrains.kotlin.android") version "1.9.10" apply false
-    id("com.android.application") version "8.1.4" apply false   // будет применяться в app‑module
-    id("com.android.library") version "8.1.4" apply false
-    id("kotlin-parcelize") version "1.9.10" apply false
-    id("org.jlleitschuh.gradle.ktlint") version "11.5.1" apply false
+    id("com.android.application") version "8.1.4" apply false
+    // ←  именно этот идентификатор нужен
+    id("org.jetbrains.kotlin.parcelize") version "1.9.10" apply false
 }
 
+// Репозитории, где Gradle будет искать плагины и зависимости
 allprojects {
     repositories {
         google()
@@ -15,21 +18,7 @@ allprojects {
     }
 }
 
-// -------------------  build.gradle.kts (корневой)  -------------------
-buildscript {
-    repositories {
-        google()
-        mavenCentral()
-    }
-    dependencies {
-        // Плагин Android Gradle
-        classpath("com.android.tools.build:gradle:8.1.4")
-        // Плагин Kotlin
-        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.10")
-    }
-}
-
-// -------------------  clean task  -------------------
+// Задача очистки
 task clean(type: Delete) {
     delete(rootProject.buildDir)
 }
