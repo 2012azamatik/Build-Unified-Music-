@@ -36,7 +36,11 @@ android {
 
     packaging {
         resources {
-            excludes += listOf("META-INF/AL2.txt", "META-INF/assembly.txt", "META-INF/notice.html")
+            excludes += listOf(
+                "META-INF/AL2.txt",
+                "META-INF/assembly.txt",
+                "META-INF/notice.html"
+            )
         }
     }
 }
@@ -49,10 +53,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.6.2")
 
     implementation("androidx.compose.ui:ui:1.6.8")
+    implementation("androidx.compose.material:material-icons-extended:1.6.8")
     implementation("androidx.compose.material3:material3:1.2.1")
     implementation("androidx.compose.ui:ui-tooling-preview:1.6.8")
     implementation("androidx.activity:activity-compose:1.8.2")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.6.2")
     implementation("androidx.navigation:navigation-compose:2.7.6")
 
     implementation("androidx.media3:media3-exoplayer:1.2.0")
