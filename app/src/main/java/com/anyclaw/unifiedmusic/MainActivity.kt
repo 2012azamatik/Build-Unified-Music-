@@ -460,3 +460,162 @@ private fun UnifiedMusicApp() {
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         itemsIndexed(visibleTracks) { _, indexed -
+                                                    itemsIndexed(visibleTracks) { _, indexed ->
+                            val index = indexed.index
+                            val item = indexed.value
+                            val selected = index == currentIndex
+                            val title = if (selected) currentTitle else item.mediaMetadata.title?.toString() ?: item.mediaId
+                            val artist = if (selected) currentArtist else item.mediaMetadata.artist?.toString() ?: "Неизвестный исполнитель"
+                            val favorite = item.mediaId in favorites
+                            val itemKey = item.localConfiguration?.uri?.toString() ?: item.mediaId
+                            val itemArtwork = trackArtworks[itemKey]
+
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().clickable { playTrack(index) },
+                                color = if (selected) Color(0xFF392754) else Panel,
+                                shape = RoundedCornerShape(18.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Accent.copy(alpha = 0.18f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (itemArtwork != null) {
+                                            Image(bitmap = itemArtwork, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                            if (selected && playing) {
+                                                Box(
+                                                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(imageVector = Icons.Default.Equalizer, contentDescription = null, tint = Accent, modifier = Modifier.size(24.dp))
+                                                }
+                                            }
+                                        } else {
+                                            Icon(
+                                                imageVector = if (selected && playing) Icons.Default.Equalizer else Icons.Default.MusicNote,
+                                                contentDescription = null,
+                                                tint = Accent,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(Modifier.width(12.dp))
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(text = title, color = if (selected) Accent else TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(text = artist, color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+
+                                    IconButton(onClick = { changeFavorite(item.mediaId) }) {
+                                        Icon(
+                                            imageVector = if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                            contentDescription = "Избранное",
+                                            tint = if (favorite) PinkAccent else TextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item { Spacer(Modifier.height(12.dp)) }
+                    }
+                }
+            }
+        }
+
+        if (queue.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0xFF322445)
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { screen = "player" }.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(Color(0xFFA871FF), Color(0xFF6638B5)))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (miniArtwork != null) {
+                                Image(bitmap = miniArtwork, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            } else {
+                                Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                            }
+                        }
+
+                        Spacer(Modifier.width(12.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = currentTitle, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(3.dp))
+                            Text(text = currentArtist, color = TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+
+                        IconButton(
+                            onClick = {
+                                controller?.let { player ->
+                                    if (player.playWhenReady) {
+                                        player.pause()
+                                    } else {
+                                        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+                                        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                                        player.play()
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Пуск или пауза", tint = Color.White, modifier = Modifier.size(32.dp))
+                        }
+
+                        IconButton(
+                            onClick = {
+                                controller?.let { player ->
+                                    if (player.hasNextMediaItem()) {
+                                        player.seekToNextMediaItem()
+                                        player.play()
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(imageVector = Icons.Default.SkipNext, contentDescription = "Следующий трек", tint = Color.White, modifier = Modifier.size(29.dp))
+                        }
+                    }
+
+                    LinearProgressIndicator(
+                        progress = progress,
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        color = Accent,
+                        trackColor = Color.White.copy(alpha = 0.12f)
+                    )
+                }
+            }
+        }
+
+        NavigationBar(containerColor = BottomPanel, tonalElevation = 0.dp) {
+            val titles = listOf("Главная", "Поиск", "Музыка", "Настройки")
+            val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic, Icons.Default.Settings)
+
+            titles.forEachIndexed { index, title ->
+                NavigationBarItem(
+                    selected = tab == index,
+                    onClick = { tab = index },
+                    icon = { Icon(imageVector = icons[index], contentDescription = title) },
+                    label = { Text(text = title, fontSize = 11.sp, maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = Accent,
+                        selectedTextColor = Accent,
+                        unselectedIconColor = TextSecondary,
+                        unselectedTextColor = TextSecondary,
+                        indicatorColor = Accent.copy(alpha = 0.17f)
+                    )
+                )
+            }
+        }
+    }
+    }
