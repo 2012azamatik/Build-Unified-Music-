@@ -96,6 +96,20 @@ class PlaybackService : MediaSessionService() {
         return session
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        savePlaybackState()
+        val player = session?.player
+        if (
+            player == null ||
+            !player.playWhenReady ||
+            player.mediaItemCount == 0 ||
+            player.playbackState == Player.STATE_IDLE ||
+            player.playbackState == Player.STATE_ENDED
+        ) {
+            stopSelf()
+        }
+    }
+
     override fun onDestroy() {
         mainHandler.removeCallbacks(saveRunnable)
         savePlaybackState()
