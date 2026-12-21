@@ -278,3 +278,159 @@ private fun UnifiedMusicApp() {
             currentTitle = metadata.title
                 ?.toString()
                 ?.takeIf { it.isNotBlank() 
+                } ?: player.currentMediaItem?.mediaId ?: "Музыка"
+
+            currentArtist = metadata.artist?.toString()
+                ?: "Неизвестный исполнитель"
+
+            playing = player.isPlaying
+
+            queue = List(player.mediaItemCount) {
+                player.getMediaItemAt(it)
+            }
+        }
+
+        val listener = object : Player.Listener {
+            override fun onEvents(
+                player: Player,
+                events: Player.Events
+            ) {
+                update()
+            }
+        }
+
+        player?.addListener(listener)
+        update()
+
+        onDispose {
+            player?.removeListener(listener)
+        }
+    }
+
+    LaunchedEffect(controller) {
+        val p = controller ?: return@LaunchedEffect
+        while (true) {
+            progress = if (p.duration > 0) {
+                (p.currentPosition.toFloat() / p.duration)
+                    .coerceIn(0f, 1f)
+            } else 0f
+            delay(500)
+        }
+    }
+
+    BackHandler(enabled = screen != "main" || tab != 0) {
+        if (screen != "main") screen = "main"
+        else tab = 0
+    }
+
+    if (screen == "player") {
+        NativePlayerScreen { screen = "main" }
+        return
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+                listOf(Color(0xFF291B40), Color(0xFF100E17))
+            )
+        )
+    ) {
+        Column(Modifier.weight(1f).padding(18.dp)) {
+            Text(
+                listOf("Unified Music", "Поиск", "Моя музыка", "Настройки")[tab],
+                color = TextPrimary,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(20.dp))
+
+            if (tab == 0) {
+                Text("Твоя музыка всегда рядом", color = TextSecondary)
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = { screen = "player" },
+                    modifier = Modifier.fillMaxWidth().height(60.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, null)
+                    Text(" Открыть проигрыватель")
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = {
+                        controller?.pause()
+                        runCatching {
+                            context.startActivity(Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://music.yandex.kz/")
+                            ))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Яндекс Музыка")
+                }
+                Spacer(Modifier.height(20.dp))
+                Text("В очереди: ${queue.size}", color = Accent)
+            }
+
+            if (tab == 1) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Название песни") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (tab == 2) {
+                TextButton(onClick = {
+                    onlyFavorites = !onlyFavorites
+                }) {
+                    Text(if (onlyFavorites) "Показать все" else "Любимые")
+                }
+            }
+
+            if (tab == 3) {
+                Text("Unified Music", color = Accent, fontSize = 22.sp)
+                Text("Android • Media3", color = TextSecondary)
+                Spacer(Modifier.height(20.dp))
+                Button(onClick = { screen = "player" }) {
+                    Text("Управление проигрывателем")
+                }
+            } else {
+                LazyColumn(Modifier.weight(1f)) {
+                    itemsIndexed(queue) { index, item ->
+                        val name = if (index == currentIndex) currentTitle
+                            else item.mediaMetadata.title?.toString() ?: item.mediaId
+
+                        if ((tab != 1 || name.contains(query, true)) &&
+                            (tab != 2 || !onlyFavorites || item.mediaId in favorites)
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable { playTrack(index) }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    name,
+                                    color = if (index == currentIndex) Accent else TextPrimary,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2
+                                )
+                                IconButton(onClick = {
+                                    changeFavorite(item.mediaId)
+                                }) {
+                                    Icon(
+                                        if (item.mediaId in favorites)
+                                            Icons.Default.Favorite
+                                        else Icons.Default.FavoriteBorder,
+                                        null, tint = PinkAccent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
