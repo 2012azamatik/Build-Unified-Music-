@@ -1,18 +1,38 @@
 package com.anyclaw.unifiedmusic
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import org.json.JSONArray
+import org.json.JSONObject
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     private var session: MediaSession? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val saveRunnable = object : Runnable {
+        override fun run() {
+            savePlaybackState()
+            if (session?.player?.isPlaying == true) {
+                mainHandler.postDelayed(this, 5000L)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -28,20 +48,43 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
-        val intent = Intent(
-            this,
-            MainActivity::class.java
-        ).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+        restorePlaybackState(player)
+
+        player.addListener(object : Player.Listener {
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                savePlaybackState()
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                savePlaybackState()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                savePlaybackState()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                savePlaybackState()
+                mainHandler.removeCallbacks(saveRunnable)
+                if (isPlaying) {
+                    mainHandler.postDelayed(saveRunnable, 5000L)
+                }
+            }
+        })
+
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
 
         val pendingIntent = PendingIntent.getActivity(
             this,
             100,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or
-                    PendingIntent.FLAG_IMMUTABLE
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         session = MediaSession.Builder(this, player)
@@ -49,19 +92,93 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
-    override fun onGetSession(
-        controllerInfo: MediaSession.ControllerInfo
-    ): MediaSession? {
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return session
     }
 
     override fun onDestroy() {
-        session?.let {
-            it.player.release()
-            it.release()
+        mainHandler.removeCallbacks(saveRunnable)
+        savePlaybackState()
+        session?.run {
+            player.release()
+            release()
+            session = null
+        }
+        super.onDestroy()
+    }
+
+    private fun savePlaybackState() {
+        val player = session?.player ?: return
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        if (player.mediaItemCount == 0) {
+            prefs.edit().remove(KEY_STATE).apply()
+            return
         }
 
-        session = null
-        super.onDestroy()
+        val itemsArray = JSONArray()
+        for (i in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(i)
+            val uri = item.localConfiguration?.uri?.toString() ?: continue
+            val obj = JSONObject().apply {
+                put("uri", uri)
+                put("mediaId", item.mediaId)
+                item.mediaMetadata.title?.toString()?.let { put("title", it) }
+                item.mediaMetadata.artist?.toString()?.let { put("artist", it) }
+            }
+            itemsArray.put(obj)
+        }
+
+        val root = JSONObject().apply {
+            put("index", player.currentMediaItemIndex)
+            put("position", player.currentPosition.coerceAtLeast(0L))
+            put("items", itemsArray)
+        }
+
+        prefs.edit().putString(KEY_STATE, root.toString()).apply()
+    }
+
+    private fun restorePlaybackState(player: Player) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_STATE, null) ?: return
+
+        runCatching {
+            val root = JSONObject(raw)
+            val itemsArray = root.optJSONArray("items") ?: return
+            val items = mutableListOf<MediaItem>()
+
+            for (i in 0 until itemsArray.length()) {
+                val obj = itemsArray.optJSONObject(i) ?: continue
+                val uriString = obj.optString("uri")
+                if (uriString.isBlank()) continue
+
+                val mediaId = obj.optString("mediaId", "")
+                val title = obj.optString("title", "").takeIf { it.isNotBlank() }
+                val artist = obj.optString("artist", "").takeIf { it.isNotBlank() }
+
+                val metadataBuilder = MediaMetadata.Builder()
+                if (title != null) metadataBuilder.setTitle(title)
+                if (artist != null) metadataBuilder.setArtist(artist)
+
+                items += MediaItem.Builder()
+                    .setUri(Uri.parse(uriString))
+                    .setMediaId(mediaId)
+                    .setMediaMetadata(metadataBuilder.build())
+                    .build()
+            }
+
+            if (items.isEmpty()) return
+
+            val index = root.optInt("index", 0).coerceIn(0, items.lastIndex)
+            val position = root.optLong("position", 0L).coerceAtLeast(0L)
+
+            player.setMediaItems(items, index, position)
+            player.prepare()
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "unified_music_playback"
+        private const val KEY_STATE = "saved_queue_state"
     }
 }
