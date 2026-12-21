@@ -5,19 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -26,13 +23,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,26 +34,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.anyclaw.unifiedmusic.data.auth.YandexDeviceAuth
-import com.anyclaw.unifiedmusic.data.auth.YandexTokenStore
 import kotlinx.coroutines.delay
-import java.util.Calendar
 
-private const val YANDEX_CLIENT_ID =
-    "90816e153f034c5aadf6b885050be22e"
-
-// Цветовая палитра
-
-private val TextPrimary = Color(0xFFF8F5FF)
-private val TextSecondary = Color(0xFFB6AFC8)
+private val AppBackground = Color(0xFF100E17)
 private val Panel = Color(0xFF211D2D)
 private val Accent = Color(0xFFC29AFF)
-private val AppBackground = Color(0xFF100E17)
-private val PinkAccent = Color(0xFFFF85AD)
-private val GreenAccent = Color(0xFF88DCC0)
+private val TextPrimary = Color(0xFFF8F5FF)
+private val TextSecondary = Color(0xFFB6AFC8)
 private val BottomPanel = Color(0xFF17141F)
-
-// Главная Activity
+private val PinkAccent = Color(0xFFFF85AD)
 
 class MainActivity : ComponentActivity() {
 
@@ -68,21 +50,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Accent,
-                    onPrimary = Color(0xFF30184C),
-                    secondary = GreenAccent,
                     background = AppBackground,
-                    onBackground = TextPrimary,
                     surface = Panel,
-                    onSurface = TextPrimary,
-                    surfaceVariant = Color(0xFF342C43),
-                    onSurfaceVariant = TextSecondary
+                    onBackground = TextPrimary,
+                    onSurface = TextPrimary
                 )
             ) {
-
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = AppBackground
@@ -94,12 +70,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// Подключение к музыкальному сервису
-
 @Composable
 private fun rememberMusicController(): MediaController? {
 
-    val context = LocalContext.current.applicationContext
+    val context =
+        androidx.compose.ui.platform.LocalContext.current
+            .applicationContext
 
     var controller by remember {
         mutableStateOf<MediaController?>(null)
@@ -125,9 +101,17 @@ private fun rememberMusicController(): MediaController? {
         future.addListener(
             {
                 if (!disposed) {
-                    controller = runCatching {
+                    runCatching {
                         future.get()
-                    }.getOrNull()
+                    }.onSuccess {
+                        controller = it
+                    }.onFailure {
+                        Toast.makeText(
+                            context,
+                            "Ошибка подключения проигрывателя",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             },
             ContextCompat.getMainExecutor(context)
@@ -142,12 +126,13 @@ private fun rememberMusicController(): MediaController? {
     return controller
 }
 
-// Основное приложение
-
 @Composable
 private fun UnifiedMusicApp() {
 
-    val context = LocalContext.current
+    val context =
+        androidx.compose.ui.platform.LocalContext.current
+
+    val controller = rememberMusicController()
 
     val preferences = remember {
         context.getSharedPreferences(
@@ -155,8 +140,6 @@ private fun UnifiedMusicApp() {
             Context.MODE_PRIVATE
         )
     }
-
-    val controller = rememberMusicController()
 
     var tab by rememberSaveable {
         mutableStateOf(0)
@@ -174,15 +157,6 @@ private fun UnifiedMusicApp() {
         mutableStateOf(false)
     }
 
-    var animation by remember {
-        mutableStateOf(
-            preferences.getBoolean(
-                "animation",
-                true
-            )
-        )
-    }
-
     var favorites by remember {
         mutableStateOf(
             preferences.getStringSet(
@@ -193,21 +167,19 @@ private fun UnifiedMusicApp() {
     }
 
     var queue by remember {
-        mutableStateOf<List<MediaItem>>(
-            emptyList()
-        )
+        mutableStateOf<List<MediaItem>>(emptyList())
     }
 
     var currentIndex by remember {
-        mutableStateOf(0)
+        mutableStateOf(-1)
     }
 
     var currentTitle by remember {
-        mutableStateOf("")
+        mutableStateOf("Музыка")
     }
 
     var currentArtist by remember {
-        mutableStateOf("")
+        mutableStateOf("Неизвестный исполнитель")
     }
 
     var playing by remember {
@@ -218,15 +190,7 @@ private fun UnifiedMusicApp() {
         mutableStateOf(0f)
     }
 
-    var message by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    // Добавление и удаление избранного
-
     fun changeFavorite(id: String) {
-
-        if (id.isBlank()) return
 
         favorites = if (id in favorites) {
             favorites - id
@@ -235,14 +199,9 @@ private fun UnifiedMusicApp() {
         }
 
         preferences.edit()
-            .putStringSet(
-                "favorites",
-                favorites
-            )
+            .putStringSet("favorites", favorites)
             .apply()
     }
-
-    // Запуск выбранного трека
 
     fun playTrack(index: Int) {
 
@@ -261,7 +220,25 @@ private fun UnifiedMusicApp() {
         player.play()
     }
 
-    // Синхронизация с проигрывателем
+    fun openYandex() {
+
+        runCatching {
+            val intent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://music.yandex.kz/")
+            )
+
+            context.startActivity(intent)
+            controller?.pause()
+
+        }.onFailure {
+            Toast.makeText(
+                context,
+                "Не удалось открыть Яндекс Музыку",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     DisposableEffect(controller) {
 
@@ -277,10 +254,13 @@ private fun UnifiedMusicApp() {
 
             currentTitle = metadata.title
                 ?.toString()
-                ?.takeIf { it.isNotBlank() 
-                } ?: player.currentMediaItem?.mediaId ?: "Музыка"
+                ?.takeIf { it.isNotBlank() }
+                ?: player.currentMediaItem?.mediaId
+                ?: "Музыка"
 
-            currentArtist = metadata.artist?.toString()
+            currentArtist = metadata.artist
+                ?.toString()
+                ?.takeIf { it.isNotBlank() }
                 ?: "Неизвестный исполнитель"
 
             playing = player.isPlaying
@@ -291,6 +271,7 @@ private fun UnifiedMusicApp() {
         }
 
         val listener = object : Player.Listener {
+
             override fun onEvents(
                 player: Player,
                 events: Player.Events
@@ -300,6 +281,7 @@ private fun UnifiedMusicApp() {
         }
 
         player?.addListener(listener)
+
         update()
 
         onDispose {
@@ -308,129 +290,776 @@ private fun UnifiedMusicApp() {
     }
 
     LaunchedEffect(controller) {
-        val p = controller ?: return@LaunchedEffect
+
+        val player = controller ?: return@LaunchedEffect
+
         while (true) {
-            progress = if (p.duration > 0) {
-                (p.currentPosition.toFloat() / p.duration)
-                    .coerceIn(0f, 1f)
-            } else 0f
+
+            val duration = player.duration
+
+            progress = if (duration > 0) {
+                (
+                    player.currentPosition.toFloat() /
+                        duration.toFloat()
+                ).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+
             delay(500)
         }
     }
 
-    BackHandler(enabled = screen != "main" || tab != 0) {
-        if (screen != "main") screen = "main"
-        else tab = 0
+    BackHandler(
+        enabled = screen != "main" || tab != 0
+    ) {
+        if (screen != "main") {
+            screen = "main"
+        } else {
+            tab = 0
+        }
     }
 
     if (screen == "player") {
-        NativePlayerScreen { screen = "main" }
+
+        NativePlayerScreen(
+            onBack = {
+                screen = "main"
+            }
+        )
+
         return
     }
 
     Column(
-        Modifier.fillMaxSize().background(
-            Brush.verticalGradient(
-                listOf(Color(0xFF291B40), Color(0xFF100E17))
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF302044),
+                        AppBackground,
+                        AppBackground
+                    )
+                )
             )
-        )
     ) {
-        Column(Modifier.weight(1f).padding(18.dp)) {
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+        ) {
+
+            Spacer(Modifier.height(24.dp))
+
             Text(
-                listOf("Unified Music", "Поиск", "Моя музыка", "Настройки")[tab],
+                text = when (tab) {
+                    0 -> "Unified Music"
+                    1 -> "Поиск"
+                    2 -> "Моя музыка"
+                    else -> "Настройки"
+                },
                 color = TextPrimary,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                fontSize = 30.sp
             )
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                text = when (tab) {
+                    0 -> "Твоя музыка. Твои правила."
+                    1 -> "Найди любимый трек"
+                    2 -> "Треки и избранное"
+                    else -> "Управление приложением"
+                },
+                color = TextSecondary,
+                fontSize = 15.sp
+            )
+
             Spacer(Modifier.height(20.dp))
 
             if (tab == 0) {
-                Text("Твоя музыка всегда рядом", color = TextSecondary)
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = { screen = "player" },
-                    modifier = Modifier.fillMaxWidth().height(60.dp)
-                ) {
-                    Icon(Icons.Default.PlayArrow, null)
-                    Text(" Открыть проигрыватель")
-                }
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = {
-                        controller?.pause()
-                        runCatching {
-                            context.startActivity(Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://music.yandex.kz/")
-                            ))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(125.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color(0xFF814BD8),
+                                    Color(0xFF513597)
+                                )
+                            )
+                        )
+                        .clickable {
+                            screen = "player"
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth()
+                        .padding(20.dp)
                 ) {
-                    Text("Яндекс Музыка")
+
+                    Column(
+                        modifier = Modifier.align(
+                            Alignment.CenterStart
+                        )
+                    ) {
+
+                        Text(
+                            text = "Мой плеер",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 23.sp
+                        )
+
+                        Spacer(Modifier.height(6.dp))
+
+                        Text(
+                            text = "Добавить музыку",
+                            color = Color.White.copy(
+                                alpha = 0.85f
+                            )
+                        )
+                    }
+
+                    Icon(
+                        imageVector = Icons.Default.PlayCircle,
+                        contentDescription = "Открыть плеер",
+                        tint = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .size(58.dp)
+                    )
                 }
-                Spacer(Modifier.height(20.dp))
-                Text("В очереди: ${queue.size}", color = Accent)
+
+                Spacer(Modifier.height(12.dp))
+
+                Button(
+                    onClick = { openYandex() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFFFD600),
+                        contentColor = Color.Black
+                    )
+                ) {
+
+                    Icon(
+                        Icons.Default.MusicNote,
+                        contentDescription = null
+                    )
+
+                    Spacer(Modifier.width(10.dp))
+
+                    Text(
+                        text = "Яндекс Музыка",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                Text(
+                    text = "Очередь воспроизведения",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp
+                )
+
+                Spacer(Modifier.height(10.dp))
             }
 
             if (tab == 1) {
+
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Название песни") },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(18.dp),
+                    placeholder = {
+                        Text("Название трека")
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null
+                        )
+                    },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(
+                                onClick = { query = "" }
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Очистить"
+                                )
+                            }
+                        }
+                    }
                 )
+
+                Spacer(Modifier.height(16.dp))
             }
 
             if (tab == 2) {
-                TextButton(onClick = {
-                    onlyFavorites = !onlyFavorites
-                }) {
-                    Text(if (onlyFavorites) "Показать все" else "Любимые")
+
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(10.dp)
+                ) {
+
+                    FilterChip(
+                        selected = !onlyFavorites,
+                        onClick = {
+                            onlyFavorites = false
+                        },
+                        label = {
+                            Text("Все треки")
+                        }
+                    )
+
+                    FilterChip(
+                        selected = onlyFavorites,
+                        onClick = {
+                            onlyFavorites = true
+                        },
+                        label = {
+                            Text("Избранное")
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Favorite,
+                                contentDescription = null,
+                                tint = PinkAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
                 }
+
+                Spacer(Modifier.height(12.dp))
             }
-
             if (tab == 3) {
-                Text("Unified Music", color = Accent, fontSize = 22.sp)
-                Text("Android • Media3", color = TextSecondary)
-                Spacer(Modifier.height(20.dp))
-                Button(onClick = { screen = "player" }) {
-                    Text("Управление проигрывателем")
-                }
-            } else {
-                LazyColumn(Modifier.weight(1f)) {
-                    itemsIndexed(queue) { index, item ->
-                        val name = if (index == currentIndex) currentTitle
-                            else item.mediaMetadata.title?.toString() ?: item.mediaId
 
-                        if ((tab != 1 || name.contains(query, true)) &&
-                            (tab != 2 || !onlyFavorites || item.mediaId in favorites)
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement =
+                        Arrangement.spacedBy(12.dp)
+                ) {
+
+                    item {
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            color = Panel
                         ) {
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clickable { playTrack(index) }
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+
+                            Column(
+                                modifier = Modifier.padding(18.dp)
                             ) {
+
                                 Text(
-                                    name,
-                                    color = if (index == currentIndex) Accent else TextPrimary,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 2
+                                    text = "Проигрыватель",
+                                    color = Accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 19.sp
                                 )
-                                IconButton(onClick = {
-                                    changeFavorite(item.mediaId)
-                                }) {
-                                    Icon(
-                                        if (item.mediaId in favorites)
-                                            Icons.Default.Favorite
-                                        else Icons.Default.FavoriteBorder,
-                                        null, tint = PinkAccent
-                                    )
+
+                                Spacer(Modifier.height(12.dp))
+
+                                Text(
+                                    text = "Фоновое воспроизведение",
+                                    color = TextPrimary
+                                )
+
+                                Spacer(Modifier.height(6.dp))
+
+                                Text(
+                                    text = if (controller != null) {
+                                        "Проигрыватель подключён"
+                                    } else {
+                                        "Подключение..."
+                                    },
+                                    color = TextSecondary
+                                )
+
+                                Spacer(Modifier.height(14.dp))
+
+                                Button(
+                                    onClick = {
+                                        screen = "player"
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Открыть проигрыватель")
                                 }
                             }
+                        }
+                    }
+
+                    item {
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            color = Panel
+                        ) {
+
+                            Column(
+                                modifier = Modifier.padding(18.dp)
+                            ) {
+
+                                Text(
+                                    text = "Яндекс Музыка",
+                                    color = Accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 19.sp
+                                )
+
+                                Spacer(Modifier.height(8.dp))
+
+                                Text(
+                                    text = "Открыть официальный сервис",
+                                    color = TextSecondary
+                                )
+
+                                Spacer(Modifier.height(12.dp))
+
+                                Button(
+                                    onClick = {
+                                        openYandex()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Открыть Яндекс Музыку")
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            color = Panel
+                        ) {
+
+                            Column(
+                                modifier = Modifier.padding(18.dp)
+                            ) {
+
+                                Text(
+                                    text = "О приложении",
+                                    color = Accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 19.sp
+                                )
+
+                                Spacer(Modifier.height(10.dp))
+
+                                Text(
+                                    text = "Unified Music",
+                                    color = TextPrimary,
+                                    fontSize = 18.sp
+                                )
+
+                                Spacer(Modifier.height(6.dp))
+
+                                Text(
+                                    text = "Треков в очереди: ${queue.size}",
+                                    color = TextSecondary
+                                )
+
+                                Text(
+                                    text = "В избранном: ${favorites.size}",
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        Spacer(Modifier.height(16.dp))
+                    }
+                }
+
+            } else {
+
+                val visibleTracks = queue
+                    .withIndex()
+                    .filter { indexed ->
+
+                        val item = indexed.value
+
+                        val title = item.mediaMetadata.title
+                            ?.toString()
+                            ?: item.mediaId
+
+                        val artist = item.mediaMetadata.artist
+                            ?.toString()
+                            ?: ""
+
+                        when (tab) {
+
+                            1 -> {
+                                title.contains(
+                                    query.trim(),
+                                    ignoreCase = true
+                                ) ||
+                                artist.contains(
+                                    query.trim(),
+                                    ignoreCase = true
+                                )
+                            }
+
+                            2 -> {
+                                !onlyFavorites ||
+                                    item.mediaId in favorites
+                            }
+
+                            else -> true
+                        }
+                    }
+
+                if (visibleTracks.isEmpty()) {
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment =
+                            Alignment.CenterHorizontally
+                    ) {
+
+                        Icon(
+                            imageVector = Icons.Default.LibraryMusic,
+                            contentDescription = null,
+                            tint = Accent,
+                            modifier = Modifier.size(62.dp)
+                        )
+
+                        Spacer(Modifier.height(14.dp))
+
+                        Text(
+                            text = when {
+                                tab == 1 && query.isNotBlank() ->
+                                    "Ничего не найдено"
+
+                                tab == 2 && onlyFavorites ->
+                                    "Нет избранных треков в очереди"
+
+                                else ->
+                                    "Добавь свою музыку"
+                            },
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+
+                        Spacer(Modifier.height(14.dp))
+
+                        Button(
+                            onClick = {
+                                screen = "player"
+                            },
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = null
+                            )
+
+                            Spacer(Modifier.width(8.dp))
+
+                            Text("Открыть плеер")
+                        }
+                    }
+
+                } else {
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement =
+                            Arrangement.spacedBy(8.dp)
+                    ) {
+
+                        itemsIndexed(visibleTracks) {
+                                _, indexed ->
+
+                            val index = indexed.index
+                            val item = indexed.value
+
+                            val selected = index == currentIndex
+
+                            val title = if (selected) {
+                                currentTitle
+                            } else {
+                                item.mediaMetadata.title
+                                    ?.toString()
+                                    ?: item.mediaId
+                            }
+
+                            val artist = if (selected) {
+                                currentArtist
+                            } else {
+                                item.mediaMetadata.artist
+                                    ?.toString()
+                                    ?: "Неизвестный исполнитель"
+                            }
+
+                            val favorite =
+                                item.mediaId in favorites
+
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        playTrack(index)
+                                    },
+                                color = if (selected) {
+                                    Color(0xFF392754)
+                                } else {
+                                    Panel
+                                },
+                                shape = RoundedCornerShape(18.dp)
+                            ) {
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically
+                                ) {
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(
+                                                RoundedCornerShape(14.dp)
+                                            )
+                                            .background(
+                                                Accent.copy(
+                                                    alpha = 0.18f
+                                                )
+                                            ),
+                                        contentAlignment =
+                                            Alignment.Center
+                                    ) {
+
+                                        Icon(
+                                            imageVector =
+                                                if (selected && playing) {
+                                                    Icons.Default.Equalizer
+                                                } else {
+                                                    Icons.Default.MusicNote
+                                                },
+                                            contentDescription = null,
+                                            tint = Accent,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+
+                                    Spacer(Modifier.width(12.dp))
+
+                                    Column(
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+
+                                        Text(
+                                            text = title,
+                                            color = if (selected) {
+                                                Accent
+                                            } else {
+                                                TextPrimary
+                                            },
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow =
+                                                TextOverflow.Ellipsis
+                                        )
+
+                                        Spacer(Modifier.height(4.dp))
+
+                                        Text(
+                                            text = artist,
+                                            color = TextSecondary,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow =
+                                                TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            changeFavorite(item.mediaId)
+                                        }
+                                    ) {
+
+                                        Icon(
+                                            imageVector = if (favorite) {
+                                                Icons.Default.Favorite
+                                            } else {
+                                                Icons.Default.FavoriteBorder
+                                            },
+                                            contentDescription =
+                                                "Избранное",
+                                            tint = if (favorite) {
+                                                PinkAccent
+                                            } else {
+                                                TextSecondary
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Spacer(Modifier.height(12.dp))
                         }
                     }
                 }
             }
         }
+
+        // Мини-плеер
+
+        if (queue.isNotEmpty()) {
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = 12.dp,
+                        vertical = 6.dp
+                    ),
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0xFF322445)
+            ) {
+
+                Column {
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                screen = "player"
+                            }
+                            .padding(
+                                horizontal = 12.dp,
+                                vertical = 10.dp
+                            ),
+                        verticalAlignment =
+                            Alignment.CenterVertically
+                    ) {
+
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            Color(0xFFA871FF),
+                                            Color(0xFF6638B5)
+                                        )
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+
+                            Icon(
+                                Icons.Default.MusicNote,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+
+                        Spacer(Modifier.width(12.dp))
+
+                        Column(
+                            modifier = Modifier.weight(1f)
+                        ) {
+
+                            Text(
+                                text = currentTitle,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            Spacer(Modifier.height(3.dp))
+
+                            Text(
+                                text = currentArtist,
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+
+                                controller?.let { player ->
+
+                                    if (player.playWhenReady) {
+
+                                        player.pause()
+
+                                    } else {
+
+                                        if (
+                                            player.playbackState ==
+                                            Player.STATE_ENDED
+                                        ) {
+                                            player.seekToDefaultPosition()
+                                        }
+
+                                        if (
+                                            player.playbackState ==
+                                            Player.STATE_IDLE
+                                        ) {
+                                            player.prepare()
+                                        }
+
+                                        player.play()
+                                    }
+                                }
+                            }
+                        ) {
+
+                            Icon(
+                                imageVector = if (playing) {
+                                    Icons.Default.Pause
+                                } else {
+                                    Icons.Default.PlayArrow
+                                },
+                                contentDescription = "Пуск или пауза",
+                                tint = Color.White,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+
+              
