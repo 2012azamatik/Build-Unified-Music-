@@ -1,6 +1,7 @@
 package com.anyclaw.unifiedmusic
 
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -9,121 +10,520 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import com.anyclaw.unifiedmusic.data.auth.YandexDeviceAuth
 import com.anyclaw.unifiedmusic.data.auth.YandexTokenStore
+import kotlinx.coroutines.delay
+import java.util.Calendar
 
-private const val YANDEX_CLIENT_ID = "90816e153f034c5aadf6b885050be22e"
-private val TextPrimary = Color(0xFFF4F0F8)
-private val TextSecondary = Color(0xFFAAA6B7)
-private val Panel = Color(0xCC20212C)
-private val Accent = Color(0xFFB994FF)
+private const val YANDEX_CLIENT_ID =
+    "90816e153f034c5aadf6b885050be22e"
+
+private val TextPrimary = Color(0xFFF8F5FF)
+private val TextSecondary = Color(0xFFB5AFC6)
+private val Panel = Color(0xFF211E2D)
+private val Accent = Color(0xFFC29AFF)
+private val AppBackground = Color(0xFF100E17)
+private val PinkAccent = Color(0xFFFF85AD)
 
 class MainActivity : ComponentActivity() {
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { UnifiedMusicApp() }
+
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Accent,
+                    onPrimary = Color(0xFF30184C),
+                    background = AppBackground,
+                    onBackground = TextPrimary,
+                    surface = Panel,
+                    onSurface = TextPrimary,
+                    secondary = Color(0xFF9FDCD4),
+                    surfaceVariant = Color(0xFF342C43),
+                    onSurfaceVariant = TextSecondary
+                )
+            ) {
+                UnifiedMusicApp()
+            }
+        }
     }
+}
+
+// Подключение к фоновому проигрывателю
+@Composable
+private fun rememberMusicController(): MediaController? {
+
+    val context = LocalContext.current.applicationContext
+
+    var controller by remember {
+        mutableStateOf<MediaController?>(null)
+    }
+
+    DisposableEffect(context) {
+
+        val token = SessionToken(
+            context,
+            ComponentName(context, PlaybackService::class.java)
+        )
+
+        val future = MediaController.Builder(context, token)
+            .buildAsync()
+
+        var disposed = false
+
+        future.addListener(
+            {
+                if (!disposed) {
+                    controller = runCatching {
+                        future.get()
+                    }.getOrNull()
+                }
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+
+        onDispose {
+            disposed = true
+            MediaController.releaseFuture(future)
+        }
+    }
+
+    return controller
 }
 
 @Composable
 private fun UnifiedMusicApp() {
-    var account by remember { mutableStateOf(false) }
-    var yandex by remember { mutableStateOf(false) }
-    var player by remember { mutableStateOf(false) }
-    var tab by remember { mutableStateOf(0) }
 
-    if (account) {
-        YandexAccountScreen { account = false }
-        return
-    }
-    if (yandex) {
-        YandexMusicScreen { yandex = false }
-        return
-    }
-    if (player) {
-        NativePlayerScreen { player = false }
-        return
+    val context = LocalContext.current
+
+    val preferences = remember {
+        context.getSharedPreferences(
+            "unified_music_settings",
+            Context.MODE_PRIVATE
+        )
     }
 
-    SoftBackground {
-        Column(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(1f)) {
-                when (tab) {
-                    0 -> HomeScreen({ account = true }, { yandex = true }, { player = true })
-                    1 -> SearchScreen()
-                    2 -> LibraryScreen()
-                    else -> SettingsScreen { account = true }
+    val controller = rememberMusicController()
+
+    var tab by rememberSaveable {
+        mutableStateOf(0)
+    }
+
+    var screen by rememberSaveable {
+        mutableStateOf("main")
+    }
+
+    var query by rememberSaveable {
+        mutableStateOf("")
+    }
+
+    var onlyFavorites by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    var animation by remember {
+        mutableStateOf(
+            preferences.getBoolean("animation", true)
+        )
+    }
+
+    var favorites by remember {
+        mutableStateOf(
+            preferences.getStringSet(
+                "favorites",
+                emptySet()
+            )?.toSet() ?: emptySet()
+        )
+    }
+
+    var queue by remember {
+        mutableStateOf<List<MediaItem>>(emptyList())
+    }
+
+    var currentIndex by remember {
+        mutableStateOf(0)
+    }
+
+    var currentTitle by remember {
+        mutableStateOf("")
+    }
+
+    var currentArtist by remember {
+        mutableStateOf("")
+    }
+
+    var playing by remember {
+        mutableStateOf(false)
+    }
+
+    var progress by remember {
+        mutableStateOf(0f)
+    }
+
+    fun changeFavorite(id: String) {
+
+        if (id.isBlank()) return
+
+        favorites = if (id in favorites) {
+            favorites - id
+        } else {
+            favorites + id
+        }
+
+        preferences.edit()
+            .putStringSet("favorites", favorites)
+            .apply()
+    }
+
+    fun playTrack(index: Int) {
+
+        val player = controller ?: return
+
+        if (index !in 0 until player.mediaItemCount) {
+            return
+        }
+
+        player.seekToDefaultPosition(index)
+
+        if (player.playbackState == Player.STATE_IDLE) {
+            player.prepare()
+        }
+
+        player.play()
+    }
+
+    // Синхронизация с Media3
+    DisposableEffect(controller) {
+
+        val player = controller
+
+        fun update() {
+
+            if (player == null) return
+
+            val metadata = player.mediaMetadata
+
+            currentIndex = player.currentMediaItemIndex
+
+            currentTitle = metadata.title
+                ?.toString()
+                ?.takeIf { it.isNotBlank() }
+                ?: player.currentMediaItem?.mediaId
+                ?: ""
+
+            currentArtist = metadata.artist
+                ?.toString()
+                ?.takeIf { it.isNotBlank() }
+                ?: "Неизвестный исполнитель"
+
+            playing = player.playWhenReady &&
+                    player.playbackState != Player.STATE_ENDED &&
+                    player.playbackState != Player.STATE_IDLE
+
+            queue = List(player.mediaItemCount) { index ->
+                player.getMediaItemAt(index)
+            }
+        }
+
+        val listener = object : Player.Listener {
+
+            override fun onEvents(
+                player: Player,
+                events: Player.Events
+            ) {
+                update()
+            }
+        }
+
+        player?.addListener(listener)
+        update()
+
+        onDispose {
+            player?.removeListener(listener)
+        }
+    }
+
+    // Прогресс мини-плеера
+    LaunchedEffect(controller) {
+
+        val player = controller ?: return@LaunchedEffect
+
+        while (true) {
+
+            val duration = player.duration
+
+            progress = if (duration > 0L) {
+                (player.currentPosition.toFloat() /
+                    duration.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+
+            delay(500)
+        }
+    }
+
+    // Обработка системной кнопки "Назад"
+    BackHandler(
+        enabled = screen != "main" || tab != 0
+    ) {
+        if (screen != "main") {
+            screen = "main"
+        } else {
+            tab = 0
+        }
+    }
+
+    when (screen) {
+
+        "account" -> {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = AppBackground
+            ) {
+                YandexAccountScreen {
+                    screen = "main"
                 }
             }
-            NavigationBar(containerColor = Color(0xDD14151D)) {
+            return
+        }
+
+        "yandex" -> {
+            YandexMusicScreen {
+                screen = "main"
+            }
+            return
+        }
+
+        "player" -> {
+            NativePlayerScreen {
+                screen = "main"
+            }
+            return
+        }
+    }
+
+    SoftBackground(animation) {
+
+        Column(
+            modifier = Modifier.fillMaxSize()
+        ) {
+
+            Box(
+                modifier = Modifier.weight(1f)
+            ) {
+
+                when (tab) {
+
+                    0 -> HomeScreen(
+                        trackCount = queue.size,
+                        favoriteCount = queue.count {
+                            it.mediaId in favorites
+                        },
+                        onAccount = {
+                            screen = "account"
+                        },
+                        onPlayer = {
+                            screen = "player"
+                        },
+                        onYandex = {
+                            controller?.pause()
+                            screen = "yandex"
+                        },
+                        onFavorites = {
+                            onlyFavorites = true
+                            tab = 2
+                        },
+                        onLibrary = {
+                            onlyFavorites = false
+                            tab = 2
+                        }
+                    )
+
+                    1 -> MusicListScreen(
+                        title = "Поиск",
+                        tracks = queue,
+                        currentIndex = currentIndex,
+                        currentTitle = currentTitle,
+                        currentArtist = currentArtist,
+                        favorites = favorites,
+                        query = query,
+                        searchMode = true,
+                        onlyFavorites = false,
+                        onQueryChange = { query = it },
+                        onFilterChange = {},
+                        onPlay = { playTrack(it) },
+                        onFavorite = { changeFavorite(it) },
+                        onOpenPlayer = {
+                            screen = "player"
+                        }
+                    )
+
+                    2 -> MusicListScreen(
+                        title = "Моя музыка",
+                        tracks = queue,
+                        currentIndex = currentIndex,
+                        currentTitle = currentTitle,
+                        currentArtist = currentArtist,
+                        favorites = favorites,
+                        query = "",
+                        searchMode = false,
+                        onlyFavorites = onlyFavorites,
+                        onQueryChange = {},
+                        onFilterChange = {
+                            onlyFavorites = it
+                        },
+                        onPlay = { playTrack(it) },
+                        onFavorite = { changeFavorite(it) },
+                        onOpenPlayer = {
+                            screen = "player"
+                        }
+                    )
+
+                    else -> SettingsScreen(
+                        animation = animation,
+                        onAnimationChange = {
+                            animation = it
+
+                            preferences.edit()
+                                .putBoolean("animation", it)
+                                .apply()
+                        },
+                        onAccount = {
+                            screen = "account"
+                        },
+                        onPlayer = {
+                            screen = "player"
+                        }
+                    )
+                }
+            }
+
+            // Мини-плеер
+            if (queue.isNotEmpty()) {
+
+                MiniPlayer(
+                    title = currentTitle,
+                    artist = currentArtist,
+                    playing = playing,
+                    progress = progress,
+                    onOpen = {
+                        screen = "player"
+                    },
+                    onPlayPause = {
+
+                        val player = controller
+
+                        if (player != null) {
+
+                            if (playing) {
+                                player.pause()
+                            } else {
+
+                                if (
+                                    player.playbackState ==
+                                    Player.STATE_ENDED
+                                ) {
+                                    player.seekToDefaultPosition(0)
+                                }
+
+                                if (
+                                    player.playbackState ==
+                                    Player.STATE_IDLE
+                                ) {
+                                    player.prepare()
+                                }
+
+                                player.play()
+                            }
+                        }
+                    },
+                    onNext = {
+                        controller?.seekToNextMediaItem()
+                    }
+                )
+            }
+
+            // Нижняя навигация
+            NavigationBar(
+                containerColor = Color(0xFF17141F),
+                tonalElevation = 0.dp
+            ) {
+
                 val items = listOf(
                     "Главная" to Icons.Default.Home,
                     "Поиск" to Icons.Default.Search,
-                    "Моя музыка" to Icons.Default.LibraryMusic,
-                    "Настройки" to Icons.Default.Settings,
+                    "Музыка" to Icons.Default.LibraryMusic,
+                    "Настройки" to Icons.Default.Settings
                 )
+
                 items.forEachIndexed { index, item ->
+
                     NavigationBarItem(
                         selected = tab == index,
-                        onClick = { tab = index },
-                        icon = { Icon(item.second, item.first) },
-                        label = { Text(item.first) },
+                        onClick = {
+                            tab = index
+
+                            if (index == 2) {
+                                onlyFavorites = false
+                            }
+                        },
+                        icon = {
+                            Icon(
+                                item.second,
+                                contentDescription = item.first
+                            )
+                        },
+                        label = {
+                            Text(
+                                item.first,
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Accent,
+                            selectedTextColor = Accent,
+                            unselectedIconColor = TextSecondary,
+                            unselectedTextColor = TextSecondary,
+                            indicatorColor = Color(0xFF38284D)
+                        )
                     )
                 }
             }
@@ -131,253 +531,187 @@ private fun UnifiedMusicApp() {
     }
 }
 
+// Анимированный фон
 @Composable
-private fun SoftBackground(content: @Composable () -> Unit) {
-    val transition = rememberInfiniteTransition(label = "background")
-    val shift by transition.animateFloat(
-        0f,
-        1f,
-        infiniteRepeatable(tween(12000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "shift",
-    )
+private fun SoftBackground(
+    animated: Boolean,
+    content: @Composable () -> Unit
+) {
+
+    val shift = if (animated) {
+
+        val transition = rememberInfiniteTransition(
+            label = "background"
+        )
+
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = 15000,
+                    easing = LinearEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "gradient"
+        )
+
+        value
+
+    } else {
+        0.5f
+    }
+
     val brush = Brush.linearGradient(
-        colors = listOf(Color(0xFF111219), Color(0xFF191728), Color(0xFF21182C), Color(0xFF111219)),
-        start = Offset(-500f + shift * 800f, -400f),
-        end = Offset(900f + shift * 800f, 1400f),
+        colors = listOf(
+            Color(0xFF100E17),
+            Color(0xFF211731),
+            Color(0xFF171421),
+            Color(0xFF100E17)
+        ),
+        start = Offset(
+            -400f + shift * 650f,
+            -400f
+        ),
+        end = Offset(
+            900f + shift * 650f,
+            1600f
+        )
     )
-    Column(Modifier.fillMaxSize().background(brush)) { content() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(brush)
+    ) {
+        content()
+    }
 }
 
+// Главная страница
 @Composable
-private fun HomeScreen(onAccount: () -> Unit, onYandex: () -> Unit, onPlayer: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Spacer(Modifier.height(18.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Добро пожаловать", color = TextSecondary, fontSize = 14.sp)
-                Text("Unified Music", color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-            }
-            OutlinedButton(onClick = onAccount) {
-                Icon(Icons.Default.AccountCircle, null)
-                Spacer(Modifier.width(5.dp))
-                Text("Аккаунт")
-            }
-        }
+private fun HomeScreen(
+    trackCount: Int,
+    favoriteCount: Int,
+    onAccount: () -> Unit,
+    onPlayer: () -> Unit,
+    onYandex: () -> Unit,
+    onFavorites: () -> Unit,
+    onLibrary: () -> Unit
+) {
+
+    val hour = Calendar.getInstance()
+        .get(Calendar.HOUR_OF_DAY)
+
+    val greeting = when (hour) {
+        in 5..11 -> "Доброе утро"
+        in 12..17 -> "Добрый день"
+        in 18..22 -> "Добрый вечер"
+        else -> "Доброй ночи"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+    ) {
+
         Spacer(Modifier.height(28.dp))
-        Text("Моя волна", color = TextPrimary, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-        Surface(Modifier.fillMaxWidth(), RoundedCornerShape(26.dp), Color.Transparent) {
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+
             Column(
-                Modifier.background(Brush.linearGradient(listOf(Color(0xFF7653B7), Color(0xFFB994FF), Color(0xFF5B91B5))))
-                    .padding(22.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Text("Твоя персональная музыка", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Text("Подключи Яндекс Музыку или выбери MP3 с телефона.", color = Color(0xFFEDE5FF), fontSize = 14.sp)
-                Spacer(Modifier.height(18.dp))
-                Button(
-                    onClick = onYandex,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEDE5FF), contentColor = Color(0xFF35205E)),
-                ) {
-                    Icon(Icons.Default.PlayArrow, null)
-                    Spacer(Modifier.width(5.dp))
-                    Text("Открыть Яндекс")
-                }
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = onPlayer) { Text("Открыть нативный плеер") }
-            }
-        }
-        Spacer(Modifier.height(26.dp))
-        Text("Музыкальные сервисы", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-        ServiceCard("Локальная музыка", "MP3 с телефона", "Выбрать трек", onPlayer, true)
-        Spacer(Modifier.height(10.dp))
-        ServiceCard("Яндекс Музыка", "Моя волна и рекомендации", "Открыть", onYandex, true)
-        Spacer(Modifier.height(10.dp))
-        ServiceCard("Spotify", "Подключим следующим этапом", "Скоро", {}, false)
-        Spacer(Modifier.height(10.dp))
-        ServiceCard("YouTube Music", "Подключим следующим этапом", "Скоро", {}, false)
-    }
-}
 
-@Composable
-private fun SearchScreen() {
-    var query by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Spacer(Modifier.height(18.dp))
-        Text("Поиск", color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(18.dp))
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Default.Search, null) },
-            placeholder = { Text("Песня, артист или альбом") },
-        )
-        Spacer(Modifier.height(24.dp))
-        InfoTile(Icons.Default.Search, "Новые релизы", "Свежая музыка")
-        InfoTile(Icons.Default.PlayArrow, "Популярное", "То, что слушают сейчас")
-        InfoTile(Icons.Default.Favorite, "Рекомендации", "Подборка для тебя")
-    }
-}
-
-@Composable
-private fun LibraryScreen() {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Spacer(Modifier.height(18.dp))
-        Text("Моя музыка", color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(20.dp))
-        InfoTile(Icons.Default.Favorite, "Мне нравится", "Любимые треки")
-        InfoTile(Icons.Default.LibraryMusic, "Плейлисты", "Твои подборки")
-        InfoTile(Icons.Default.PlayArrow, "Недавно слушали", "История прослушиваний")
-    }
-}
-
-@Composable
-private fun SettingsScreen(onAccount: () -> Unit) {
-    var animation by remember { mutableStateOf(true) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Spacer(Modifier.height(18.dp))
-        Text("Настройки", color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(20.dp))
-        SettingSwitch("Нежный переливающийся фон", "Плавная анимация интерфейса", animation) { animation = it }
-        SettingButton(Icons.Default.AccountCircle, "Аккаунты", "Яндекс Музыка", onAccount)
-        SettingButton(Icons.Default.Tune, "Качество и воспроизведение", "Настройки плеера") {}
-        SettingButton(Icons.Default.Settings, "О приложении", "Unified Music 0.1.0") {}
-    }
-}
-
-@Composable
-private fun InfoTile(icon: ImageVector, title: String, subtitle: String) {
-    Surface(Modifier.fillMaxWidth().padding(bottom = 10.dp), RoundedCornerShape(18.dp), Panel) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = Accent, modifier = Modifier.size(27.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, color = TextSecondary, fontSize = 13.sp)
-            }
-            Icon(Icons.Default.ChevronRight, null, tint = TextSecondary)
-        }
-    }
-}
-
-@Composable
-private fun SettingSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Surface(Modifier.fillMaxWidth().padding(bottom = 10.dp), RoundedCornerShape(18.dp), Panel) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, color = TextSecondary, fontSize = 13.sp)
-            }
-            Switch(checked = checked, onCheckedChange = onChange)
-        }
-    }
-}
-
-@Composable
-private fun SettingButton(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), shape = RoundedCornerShape(18.dp)) {
-        Icon(icon, null, tint = Accent)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-            Text(title, color = TextPrimary, fontSize = 16.sp)
-            Text(subtitle, color = TextSecondary, fontSize = 12.sp)
-        }
-        Icon(Icons.Default.ChevronRight, null, tint = TextSecondary)
-    }
-}
-
-@Composable
-private fun ServiceCard(title: String, subtitle: String, buttonText: String, onClick: () -> Unit, enabled: Boolean) {
-    Surface(Modifier.fillMaxWidth(), RoundedCornerShape(20.dp), Panel) {
-        Column(Modifier.padding(18.dp)) {
-            Text(title, color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(5.dp))
-            Text(subtitle, color = TextSecondary, fontSize = 14.sp)
-            Spacer(Modifier.height(14.dp))
-            Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(buttonText) }
-        }
-    }
-}
-
-@Composable
-private fun YandexMusicScreen(onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(Color(0xFF111219))) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = onBack) { Text("Назад") }
-            Spacer(Modifier.width(12.dp))
-            Text("Яндекс Музыка", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        }
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { context ->
-                WebView(context).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    webViewClient = WebViewClient()
-                    loadUrl("https://music.yandex.kz/")
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun YandexAccountScreen(onBack: () -> Unit) {
-    val context = LocalContext.current
-    val store = remember { YandexTokenStore(context) }
-    val auth = remember { YandexDeviceAuth(YANDEX_CLIENT_ID) }
-    var code by remember { mutableStateOf<String?>(null) }
-    var url by remember { mutableStateOf("https://oauth.yandex.ru/device") }
-    var status by remember { mutableStateOf(if (store.read() == null) "Вход ещё не выполнен" else "Яндекс подключён") }
-    var loading by remember { mutableStateOf(false) }
-
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Spacer(Modifier.height(18.dp))
-        Row(Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = onBack) { Text("Назад") }
-            Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = { store.clear(); code = null; status = "Яндекс отключён" }) { Text("Выйти") }
-        }
-        Spacer(Modifier.height(24.dp))
-        Text("Вход в Яндекс Музыку", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-        Text("Нажми кнопку. Приложение покажет код и откроет страницу Яндекса.", color = TextSecondary, fontSize = 16.sp)
-        Spacer(Modifier.height(20.dp))
-        Button(
-            enabled = !loading,
-            onClick = {
-                loading = true
-                code = null
-                status = "Получаем код…"
-                auth.start(
-                    onCode = { received, verification ->
-                        code = received
-                        url = verification
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Yandex code", received))
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(verification)))
-                    },
-                    onStatus = { status = it },
-                    onSuccess = { token -> store.save(token); loading = false; status = "Яндекс подключён" },
-                    onError = { loading = false; status = it },
+                Text(
+                    greeting,
+                    color = TextSecondary,
+                    fontSize = 15.sp
                 )
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Войти через Яндекс ID") }
-        code?.let { received ->
-            Spacer(Modifier.height(20.dp))
-            Text("Код скопирован в буфер обмена:", color = Color(0xFF9AC5C5), fontSize = 15.sp)
-            Text(received, color = TextPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) {
-                Text("Открыть страницу Яндекса ещё раз")
+
+                Text(
+                    "Unified Music",
+                    color = TextPrimary,
+                    fontSize = 29.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFF38294D)
+            ) {
+                IconButton(
+                    onClick = onAccount
+                ) {
+                    Icon(
+                        Icons.Default.AccountCircle,
+                        contentDescription = "Аккаунт",
+                        tint = Accent,
+                        modifier = Modifier.size(31.dp)
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(20.dp))
-        Text(status, color = Color(0xFF9AC5C5), fontSize = 15.sp)
-    }
-}
+
+        Spacer(Modifier.height(26.dp))
+
+        // Главная карточка
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            Color(0xFF602EB0),
+                            Color(0xFF9255D4),
+                            Color(0xFF44699F)
+                        )
+                    )
+                )
+        ) {
+
+            Icon(
+                Icons.Default.MusicNote,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .size(175.dp)
+                    .align(Alignment.CenterEnd)
+            )
+
+            Column(
+                modifier = Modifier.padding(24.dp)
+            ) {
+
+                Text(
+                    "Твоя музыка",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+
+                Spacer(Modifier.height(6.dp))
+
+                Text(
+                    if (trackCount > 0) {
+                        "В очереди: $trackCount"
+                    } else {
+                        "Любимые песни всегда рядом"
+                    },
+                    color = Color(0xFFF0E4FF),
+                    fontSize = 15.sp
+                )
+
+                Spacer(Modifier.height(26.dp))
+
+                Button(
+                    onClick = onPlayer,
+                    colors = B
