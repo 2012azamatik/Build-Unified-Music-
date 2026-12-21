@@ -642,3 +642,211 @@ fun NativePlayerScreen(onBack: () -> Unit) {
                     Icon(
                         imageVector = if (playing) {
                             Icons.Default.Pause
+                                                    } else {
+                            Icons.Default.PlayArrow
+                        },
+                        contentDescription = if (playing) "Пауза" else "Воспроизвести",
+                        tint = Color(0xFF241438),
+                        modifier = Modifier.size(43.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = {
+                    controller?.let { p ->
+                        if (p.hasNextMediaItem()) p.seekToNextMediaItem()
+                    }
+                },
+                enabled = hasTrack
+            ) {
+                Icon(Icons.Default.SkipNext, contentDescription = "Следующий трек", tint = Color.White, modifier = Modifier.size(39.dp))
+            }
+
+            IconButton(
+                onClick = {
+                    controller?.repeatMode = when (repeatMode) {
+                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                        else -> Player.REPEAT_MODE_OFF
+                    }
+                },
+                enabled = hasTrack
+            ) {
+                Icon(
+                    imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                    contentDescription = "Повтор",
+                    tint = if (repeatMode == Player.REPEAT_MODE_OFF) PlayerSecondary else PlayerAccent,
+                    modifier = Modifier.size(25.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.VolumeDown, contentDescription = "Тише", tint = PlayerSecondary)
+            Slider(
+                value = volume.coerceIn(0f, 1f),
+                onValueChange = { volume = it; controller?.volume = it },
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                colors = sliderColors
+            )
+            Icon(Icons.Default.VolumeUp, contentDescription = "Громче", tint = PlayerSecondary)
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        Button(
+            onClick = { picker.launch(arrayOf("audio/*")) },
+            enabled = controller != null && !loadingFiles,
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(18.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = PlayerAccent, contentColor = Color(0xFF241438))
+        ) {
+            Icon(Icons.Default.FolderOpen, contentDescription = null)
+            Spacer(Modifier.width(10.dp))
+            Text(text = if (loadingFiles) "Загрузка..." else "Выбрать музыку с телефона", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        OutlinedButton(
+            onClick = { showLink = true },
+            enabled = controller != null,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(18.dp)
+        ) {
+            Icon(Icons.Default.Link, contentDescription = null, tint = PlayerAccent)
+            Spacer(Modifier.width(10.dp))
+            Text("Воспроизвести по ссылке", color = PlayerAccent)
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        OutlinedButton(
+            onClick = { showQueue = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.QueueMusic, contentDescription = null, tint = PlayerAccent)
+            Spacer(Modifier.width(10.dp))
+            Text("Очередь: ${queue.size}", color = PlayerAccent)
+        }
+
+        error?.let { message ->
+            Spacer(Modifier.height(16.dp))
+            Surface(color = Color(0xFF51252F), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(text = message, color = Color(0xFFFFB1C1), modifier = Modifier.padding(16.dp), textAlign = TextAlign.Center)
+            }
+        }
+
+        Spacer(Modifier.height(32.dp))
+    }
+        if (showLink) {
+        AlertDialog(
+            onDismissRequest = { showLink = false },
+            containerColor = PlayerSurface,
+            title = { Text("Ссылка на музыку", color = Color.White) },
+            text = {
+                Column {
+                    Text("Введи прямую HTTPS-ссылку на аудиофайл", color = PlayerSecondary)
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("https://example.com/music.mp3") },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val uri = Uri.parse(url.trim())
+                    if (uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
+                        val item = MediaItem.Builder().setUri(uri).setMediaId("Аудио по ссылке").build()
+                        playItems(listOf(item))
+                        showLink = false
+                        url = ""
+                    } else {
+                        error = "Нужна правильная HTTPS-ссылка"
+                        showLink = false
+                    }
+                }) { Text("Слушать", color = PlayerAccent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLink = false }) { Text("Отмена", color = PlayerSecondary) }
+            }
+        )
+    }
+
+    if (showQueue) {
+        AlertDialog(
+            onDismissRequest = { showQueue = false },
+            containerColor = PlayerSurface,
+            title = { Text("Очередь воспроизведения", color = Color.White, fontSize = 20.sp) },
+            text = {
+                if (queue.isEmpty()) {
+                    Text("Добавь музыку с телефона", color = PlayerSecondary)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        itemsIndexed(queue) { index, item ->
+                            val selected = index == currentIndex
+                            val trackTitle = item.mediaMetadata.title?.toString() ?: item.mediaId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (selected) Color(0xFF493366) else Color(0xFF30283E))
+                                    .clickable {
+                                        controller?.let { p ->
+                                            p.seekToDefaultPosition(index)
+                                            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+                                            error = null
+                                            p.play()
+                                        }
+                                        showQueue = false
+                                    }
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (selected && playing) Icons.Default.Equalizer else Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = PlayerAccent
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = if (selected) title else trackTitle,
+                                    color = if (selected) PlayerAccent else Color.White,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQueue = false }) { Text("Закрыть", color = PlayerAccent) }
+            }
+        )
+    }
+}
+
+private fun playerTime(milliseconds: Long): String {
+    val total = milliseconds.coerceAtLeast(0L) / 1000L
+    val hours = total / 3600L
+    val minutes = (total % 3600L) / 60L
+    val seconds = total % 60L
+    return if (hours > 0L) {
+        java.lang.String.format(java.util.Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        java.lang.String.format(java.util.Locale.ROOT, "%02d:%02d", minutes, seconds)
+    }
+}
