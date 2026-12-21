@@ -1061,5 +1061,77 @@ private fun UnifiedMusicApp() {
                                 modifier = Modifier.size(32.dp)
                             )
                         }
+                                                IconButton(
+                            onClick = {
+                                controller?.let { player ->
+                                    if (player.hasNextMediaItem()) {
+                                        player.seekToNextMediaItem()
+                                        player.play()
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "Следующий трек",
+                                tint = Color.White,
+                                modifier = Modifier.size(29.dp)
+                            )
+                        }
+                    }
+
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp),
+                        color = Accent,
+                        trackColor = Color.White.copy(alpha = 0.12f)
+                    )
+                }
+            }
+        }
+
+        NavigationBar(
+            containerColor = BottomPanel,
+            tonalElevation = 0.dp
+        ) {
+            val titles = listOf("Главная", "Поиск", "Музыка", "Настройки")
+            val icons = listOf(
+                Icons.Default.Home,
+                Icons.Default.Search,
+                Icons.Default.LibraryMusic,
+                Icons.Default.Settings
+            )
+
+            titles.forEachIndexed { index, title ->
+                NavigationBarItem(
+                    selected = tab == index,
+                    onClick = { tab = index },
+                    icon = {
+                        Icon(
+                            imageVector = icons[index],
+                            contentDescription = title
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = title,
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = Accent,
+                        selectedTextColor = Accent,
+                        unselectedIconColor = TextSecondary,
+                        unselectedTextColor = TextSecondary,
+                        indicatorColor = Accent.copy(alpha = 0.17f)
+                    )
+                )
+            }
+        }
+    }
+}
 
               
