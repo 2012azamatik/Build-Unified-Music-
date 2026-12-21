@@ -30,6 +30,18 @@
 
         </activity>
 
+        <!-- Фоновый проигрыватель музыки -->
+        <service
+            android:name=".PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+
+        </service>
+
         <!-- Безопасное открытие скачанного APK -->
         <provider
             android:name="androidx.core.content.FileProvider"
