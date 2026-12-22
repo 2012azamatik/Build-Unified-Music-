@@ -459,7 +459,6 @@ private fun UnifiedMusicApp() {
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        itemsIndexed(visibleTracks) { _, indexed -
                                                     itemsIndexed(visibleTracks) { _, indexed ->
                             val index = indexed.index
                             val item = indexed.value
