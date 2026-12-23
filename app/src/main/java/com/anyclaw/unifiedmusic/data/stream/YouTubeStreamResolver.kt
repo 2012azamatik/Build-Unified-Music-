@@ -62,12 +62,16 @@ class YouTubeStreamResolver(
         val clientIdHeader: String,
         val endpointUrl: String,
         val userAgent: String,
+        val hl: String = "ru",
+        val gl: String = "RU",
         val deviceMake: String? = null,
         val deviceModel: String? = null,
         val osName: String? = null,
         val osVersion: String? = null,
         val androidSdkVersion: Int? = null,
-        val thirdPartyEmbedUrl: String? = null
+        val thirdPartyEmbedUrl: String? = null,
+        val useVideoEmbedUrl: Boolean = false,
+        val includePlaybackContext: Boolean = false
     )
 
     private val searchCache = ConcurrentHashMap<String, SearchCandidate>()
@@ -354,15 +358,21 @@ class YouTubeStreamResolver(
         matchedArtist: String?,
         fallbackDurationMs: Long
     ): ResolvedAudioStream {
-        val signatureTimestamp = getOrFetchSignatureTimestamp(videoId)
+        var signatureTimestamp: Int? = null
+        var stsLoaded = false
         val errors = mutableListOf<String>()
 
         for (profile in PLAYER_CLIENTS) {
+            if (profile.includePlaybackContext && !stsLoaded) {
+                signatureTimestamp = getOrFetchSignatureTimestamp(videoId)
+                stsLoaded = true
+            }
+
             val attempt = runCatching {
                 requestPlayerStream(
                     profile = profile,
                     videoId = videoId,
-                    signatureTimestamp = signatureTimestamp,
+                    signatureTimestamp = if (profile.includePlaybackContext) signatureTimestamp else null,
                     matchedTitle = matchedTitle,
                     matchedArtist = matchedArtist,
                     fallbackDurationMs = fallbackDurationMs
@@ -379,12 +389,120 @@ class YouTubeStreamResolver(
             errors += reason
         }
 
+        // Emergency fallback via public Piped API instances
+        val pipedAttempt = fetchStreamViaPiped(
+            videoId = videoId,
+            matchedTitle = matchedTitle,
+            matchedArtist = matchedArtist,
+            fallbackDurationMs = fallbackDurationMs,
+            errors = errors
+        )
+        if (pipedAttempt != null) {
+            Log.i(TAG, "Resolved $videoId via Piped (${pipedAttempt.diagnostic})")
+            putStreamCache(videoId, pipedAttempt)
+            return pipedAttempt
+        }
+
         val combinedError = if (errors.isNotEmpty()) {
             errors.joinToString(" | ")
         } else {
             "YouTube Music не вернул прямой аудиопоток"
         }
         throw IllegalStateException(combinedError)
+    }
+
+    private fun fetchStreamViaPiped(
+        videoId: String,
+        matchedTitle: String?,
+        matchedArtist: String?,
+        fallbackDurationMs: Long,
+        errors: MutableList<String>
+    ): ResolvedAudioStream? {
+        for (baseUrl in PIPED_API_INSTANCES) {
+            val host = baseUrl.removePrefix("https://").substringBefore('/')
+            val attempt = runCatching {
+                val request = Request.Builder()
+                    .url("$baseUrl/streams/$videoId")
+                    .header("User-Agent", DESKTOP_USER_AGENT)
+                    .header("Accept", "application/json")
+                    .build()
+
+                val raw = httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("PIPED($host): HTTP ${response.code}")
+                    }
+                    response.body?.string().orEmpty()
+                }
+
+                val root = JSONObject(raw)
+                val audioStreams = root.optJSONArray("audioStreams")
+                    ?: throw IllegalStateException("PIPED($host): нет audioStreams")
+
+                val best = selectBestPipedAudioStream(audioStreams)
+                    ?: throw IllegalStateException("PIPED($host): пустой audioStreams")
+
+                val durationSec = root.optLong("duration", 0L)
+                val durationMs = if (durationSec > 0L) durationSec * 1000L else fallbackDurationMs
+                val resolvedTitle = matchedTitle?.takeIf { it.isNotBlank() }
+                    ?: root.optString("title").takeIf { it.isNotBlank() }
+                val resolvedArtist = matchedArtist?.takeIf { it.isNotBlank() }
+                    ?: root.optString("uploader").takeIf { it.isNotBlank() }
+
+                ResolvedAudioStream(
+                    url = best.url,
+                    videoId = videoId,
+                    mimeType = best.mimeType,
+                    bitrateKbps = best.bitrateKbps,
+                    matchedTitle = resolvedTitle,
+                    matchedArtist = resolvedArtist,
+                    clientName = "PIPED",
+                    durationMs = durationMs
+                )
+            }
+            val stream = attempt.getOrNull()
+            if (stream != null) {
+                return stream
+            }
+            val reason = attempt.exceptionOrNull()?.message ?: "PIPED($host): unknown error"
+            Log.w(TAG, "Piped fallback failed for $videoId: $reason")
+            errors += reason
+        }
+        return null
+    }
+
+    private fun selectBestPipedAudioStream(streams: JSONArray): AudioFormatChoice? {
+        var best: AudioFormatChoice? = null
+        for (i in 0 until streams.length()) {
+            val obj = streams.optJSONObject(i) ?: continue
+            val directUrl = obj.optString("url").takeIf { it.isNotBlank() && it != "null" } ?: continue
+            val mimeType = obj.optString("mimeType").takeIf { it.isNotBlank() }
+                ?: obj.optString("format").takeIf { it.isNotBlank() }
+                ?: "audio/mp4"
+            val lowerMime = mimeType.lowercase(Locale.ROOT)
+            val codec = obj.optString("codec").lowercase(Locale.ROOT)
+            val bitrateBps = obj.optInt("bitrate", 0)
+            val bitrateKbps = if (bitrateBps > 0) bitrateBps / 1000 else 0
+
+            val isOpus = lowerMime.contains("opus") || codec.contains("opus") || lowerMime.contains("webm")
+            val isAac = lowerMime.contains("mp4a") || lowerMime.contains("m4a") || lowerMime.contains("mp4") || codec.contains("mp4a")
+
+            var score = bitrateKbps.coerceAtMost(320)
+            when {
+                isOpus -> score += 1000
+                isAac -> score += 900
+                else -> score += 300
+            }
+
+            if (best == null || score > best.score) {
+                best = AudioFormatChoice(
+                    url = directUrl,
+                    mimeType = mimeType,
+                    bitrateKbps = bitrateKbps,
+                    score = score
+                )
+            }
+        }
+        return best
     }
 
     private fun getOrFetchSignatureTimestamp(videoId: String): Int? {
@@ -445,8 +563,8 @@ class YouTubeStreamResolver(
         val clientJson = JSONObject().apply {
             put("clientName", profile.name)
             put("clientVersion", profile.version)
-            put("hl", "ru")
-            put("gl", "KZ")
+            put("hl", profile.hl)
+            put("gl", profile.gl)
             profile.deviceMake?.let { put("deviceMake", it) }
             profile.deviceModel?.let { put("deviceModel", it) }
             profile.osName?.let { put("osName", it) }
@@ -454,17 +572,16 @@ class YouTubeStreamResolver(
             profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
         }
 
-        val contextJson = JSONObject().apply {
-            put("client", clientJson)
-            profile.thirdPartyEmbedUrl?.let { embedUrl ->
-                put("thirdParty", JSONObject().put("embedUrl", embedUrl))
-            }
+        val resolvedEmbedUrl = when {
+            profile.useVideoEmbedUrl -> "https://www.youtube.com/watch?v=$videoId"
+            profile.thirdPartyEmbedUrl != null -> profile.thirdPartyEmbedUrl
+            else -> null
         }
 
-        val contentPlaybackContext = JSONObject().apply {
-            put("html5Preference", "HTML5_PREF_WANTS")
-            if (signatureTimestamp != null && signatureTimestamp > 0) {
-                put("signatureTimestamp", signatureTimestamp)
+        val contextJson = JSONObject().apply {
+            put("client", clientJson)
+            resolvedEmbedUrl?.let { embedUrl ->
+                put("thirdParty", JSONObject().put("embedUrl", embedUrl))
             }
         }
 
@@ -473,10 +590,18 @@ class YouTubeStreamResolver(
             put("videoId", videoId)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
-            put(
-                "playbackContext",
-                JSONObject().put("contentPlaybackContext", contentPlaybackContext)
-            )
+            if (profile.includePlaybackContext) {
+                val contentPlaybackContext = JSONObject().apply {
+                    put("html5Preference", "HTML5_PREF_WANTS")
+                    if (signatureTimestamp != null && signatureTimestamp > 0) {
+                        put("signatureTimestamp", signatureTimestamp)
+                    }
+                }
+                put(
+                    "playbackContext",
+                    JSONObject().put("contentPlaybackContext", contentPlaybackContext)
+                )
+            }
         }
 
         val requestBuilder = Request.Builder()
@@ -487,10 +612,10 @@ class YouTubeStreamResolver(
             .header("X-YouTube-Client-Version", profile.version)
             .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
 
-        if (profile.thirdPartyEmbedUrl != null) {
+        if (resolvedEmbedUrl != null) {
             requestBuilder
-                .header("Origin", profile.thirdPartyEmbedUrl)
-                .header("Referer", "${profile.thirdPartyEmbedUrl}/")
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", resolvedEmbedUrl)
         } else if (profile.endpointUrl.contains("music.youtube.com")) {
             requestBuilder
                 .header("Origin", "https://music.youtube.com")
@@ -801,37 +926,17 @@ class YouTubeStreamResolver(
 
         private val PLAYER_CLIENTS = listOf(
             ClientProfile(
-                name = "IOS",
-                version = "19.29.1",
-                clientIdHeader = "5",
-                endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-                userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X; ru_RU)",
-                deviceMake = "Apple",
-                deviceModel = "iPhone16,2",
-                osName = "iPhone",
-                osVersion = "17.5.1.21F90"
-            ),
-            ClientProfile(
-                name = "ANDROID_VR",
-                version = "1.60.19",
-                clientIdHeader = "28",
-                endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                deviceMake = "Oculus",
-                deviceModel = "Quest 3",
-                osName = "Android",
-                osVersion = "12L",
-                androidSdkVersion = 32
-            ),
-            ClientProfile(
                 name = "ANDROID_TESTSUITE",
                 version = "1.9",
                 clientIdHeader = "30",
                 endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-                userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 12; ru_RU) gzip",
+                userAgent = "GooglePlayServices/24.26.32",
+                hl = "ru",
+                gl = "RU",
                 osName = "Android",
                 osVersion = "12",
-                androidSdkVersion = 31
+                androidSdkVersion = 31,
+                includePlaybackContext = false
             ),
             ClientProfile(
                 name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
@@ -839,7 +944,22 @@ class YouTubeStreamResolver(
                 clientIdHeader = "85",
                 endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                 userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-                thirdPartyEmbedUrl = "https://www.youtube.com"
+                hl = "ru",
+                gl = "RU",
+                useVideoEmbedUrl = true,
+                includePlaybackContext = true
+            ),
+            ClientProfile(
+                name = "IOS",
+                version = "19.29.1",
+                clientIdHeader = "5",
+                endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X; ru_RU)",
+                hl = "ru",
+                gl = "RU",
+                deviceMake = "Apple",
+                deviceModel = "iPhone16,2",
+                includePlaybackContext = false
             ),
             ClientProfile(
                 name = "ANDROID_MUSIC",
@@ -847,10 +967,19 @@ class YouTubeStreamResolver(
                 clientIdHeader = "21",
                 endpointUrl = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
                 userAgent = "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14) gzip",
+                hl = "ru",
+                gl = "RU",
                 osName = "Android",
                 osVersion = "14",
-                androidSdkVersion = 34
+                androidSdkVersion = 34,
+                includePlaybackContext = false
             )
+        )
+
+        private val PIPED_API_INSTANCES = listOf(
+            "https://pipedapi.kavin.rocks",
+            "https://api.piped.private.coffee",
+            "https://pipedapi.adminforge.de"
         )
 
         private fun defaultHttpClient(): OkHttpClient {
