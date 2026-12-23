@@ -162,7 +162,15 @@ class YouTubeStreamResolver(
     private fun resolveCandidate(candidate: SearchCandidate): ResolvedAudioStream {
         val errors = mutableListOf<String>()
 
-        // 1. Primary: NewPipeExtractor
+        // 1. Primary: public Invidious API instances (handles BotGuard/captcha server-side)
+        val invidiousStream = fetchStreamViaInvidious(candidate, errors)
+        if (invidiousStream != null) {
+            Log.i(TAG, "Resolved ${candidate.videoId} via Invidious (${invidiousStream.diagnostic})")
+            putStreamCache(candidate.videoId, invidiousStream)
+            return invidiousStream
+        }
+
+        // 2. Fallback: NewPipeExtractor
         val npAttempt = runCatching {
             extractWithNewPipe(candidate)
         }
@@ -175,14 +183,6 @@ class YouTubeStreamResolver(
         val npError = npAttempt.exceptionOrNull()?.message ?: "пустой ответ"
         Log.w(TAG, "NewPipeExtractor failed for ${candidate.videoId}: $npError")
         errors += "NewPipe: $npError"
-
-        // 2. Emergency fallback: public Invidious API instances
-        val invidiousStream = fetchStreamViaInvidious(candidate, errors)
-        if (invidiousStream != null) {
-            Log.i(TAG, "Resolved ${candidate.videoId} via Invidious (${invidiousStream.diagnostic})")
-            putStreamCache(candidate.videoId, invidiousStream)
-            return invidiousStream
-        }
 
         throw IllegalStateException(
             errors.joinToString(" | ").ifBlank { "Не удалось получить аудиопоток" }
