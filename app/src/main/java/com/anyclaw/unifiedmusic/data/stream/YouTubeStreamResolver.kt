@@ -176,12 +176,12 @@ class YouTubeStreamResolver(
         Log.w(TAG, "NewPipeExtractor failed for ${candidate.videoId}: $npError")
         errors += "NewPipe: $npError"
 
-        // 2. Emergency fallback: public Piped API instances
-        val pipedStream = fetchStreamViaPiped(candidate, errors)
-        if (pipedStream != null) {
-            Log.i(TAG, "Resolved ${candidate.videoId} via Piped (${pipedStream.diagnostic})")
-            putStreamCache(candidate.videoId, pipedStream)
-            return pipedStream
+        // 2. Emergency fallback: public Invidious API instances
+        val invidiousStream = fetchStreamViaInvidious(candidate, errors)
+        if (invidiousStream != null) {
+            Log.i(TAG, "Resolved ${candidate.videoId} via Invidious (${invidiousStream.diagnostic})")
+            putStreamCache(candidate.videoId, invidiousStream)
+            return invidiousStream
         }
 
         throw IllegalStateException(
@@ -345,39 +345,40 @@ class YouTubeStreamResolver(
         return best
     }
 
-    private fun fetchStreamViaPiped(
+    private fun fetchStreamViaInvidious(
         candidate: SearchCandidate,
         errors: MutableList<String>
     ): ResolvedAudioStream? {
-        for (baseUrl in PIPED_API_INSTANCES) {
+        for (baseUrl in INVIDIOUS_API_INSTANCES) {
             val host = baseUrl.removePrefix("https://").substringBefore('/')
             val attempt = runCatching {
                 val request = Request.Builder()
-                    .url("$baseUrl/streams/${candidate.videoId}")
+                    .url("$baseUrl/api/v1/videos/${candidate.videoId}")
                     .header("User-Agent", DESKTOP_USER_AGENT)
                     .header("Accept", "application/json")
+                    .header("Accept-Language", ACCEPT_LANGUAGE)
                     .build()
 
                 val raw = httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        throw IllegalStateException("PIPED($host): HTTP ${response.code}")
+                        throw IllegalStateException("INVIDIOUS($host): HTTP ${response.code}")
                     }
                     response.body?.string().orEmpty()
                 }
 
                 val root = JSONObject(raw)
-                val audioStreams = root.optJSONArray("audioStreams")
-                    ?: throw IllegalStateException("PIPED($host): нет audioStreams")
+                val adaptiveFormats = root.optJSONArray("adaptiveFormats")
+                    ?: throw IllegalStateException("INVIDIOUS($host): нет adaptiveFormats")
 
-                val best = selectBestPipedAudioStream(audioStreams)
-                    ?: throw IllegalStateException("PIPED($host): пустой audioStreams")
+                val best = selectBestInvidiousAudioStream(adaptiveFormats)
+                    ?: throw IllegalStateException("INVIDIOUS($host): нет audio/ в adaptiveFormats")
 
-                val durationSec = root.optLong("duration", 0L)
+                val durationSec = root.optLong("lengthSeconds", 0L)
                 val durationMs = if (durationSec > 0L) durationSec * 1000L else candidate.durationMs
                 val matchedTitle = candidate.title.takeIf { it.isNotBlank() }
                     ?: root.optString("title").takeIf { it.isNotBlank() }
                 val matchedArtist = candidate.artist.takeIf { it.isNotBlank() }
-                    ?: root.optString("uploader").takeIf { it.isNotBlank() }
+                    ?: root.optString("author").takeIf { it.isNotBlank() }
 
                 ResolvedAudioStream(
                     url = best.url,
@@ -386,7 +387,7 @@ class YouTubeStreamResolver(
                     bitrateKbps = best.bitrateKbps,
                     matchedTitle = matchedTitle,
                     matchedArtist = matchedArtist,
-                    clientName = "piped",
+                    clientName = "invidious",
                     durationMs = durationMs
                 )
             }
@@ -394,47 +395,32 @@ class YouTubeStreamResolver(
             if (stream != null) {
                 return stream
             }
-            val reason = attempt.exceptionOrNull()?.message ?: "PIPED($host): unknown error"
-            Log.w(TAG, "Piped fallback failed for ${candidate.videoId}: $reason")
+            val reason = attempt.exceptionOrNull()?.message ?: "INVIDIOUS($host): unknown error"
+            Log.w(TAG, "Invidious fallback failed for ${candidate.videoId}: $reason")
             errors += reason
         }
         return null
     }
 
-    private fun selectBestPipedAudioStream(streams: JSONArray): AudioFormatChoice? {
-        var best: AudioFormatChoice? = null
-        for (i in 0 until streams.length()) {
-            val obj = streams.optJSONObject(i) ?: continue
+    private fun selectBestInvidiousAudioStream(adaptiveFormats: JSONArray): AudioFormatChoice? {
+        val candidates = mutableListOf<AudioFormatChoice>()
+        for (i in 0 until adaptiveFormats.length()) {
+            val obj = adaptiveFormats.optJSONObject(i) ?: continue
+            val type = obj.optString("type").takeIf { it.isNotBlank() } ?: continue
+            if (!type.contains("audio/", ignoreCase = true)) continue
+
             val directUrl = obj.optString("url").takeIf { it.isNotBlank() && it != "null" } ?: continue
-            val mimeType = obj.optString("mimeType").takeIf { it.isNotBlank() }
-                ?: obj.optString("format").takeIf { it.isNotBlank() }
-                ?: "audio/mp4"
-            val lowerMime = mimeType.lowercase(Locale.ROOT)
-            val codec = obj.optString("codec").lowercase(Locale.ROOT)
-            val bitrateBps = obj.optInt("bitrate", 0)
-            val bitrateKbps = if (bitrateBps > 0) bitrateBps / 1000 else 0
+            val bitrateBps = obj.optString("bitrate").toLongOrNull() ?: obj.optLong("bitrate", 0L)
+            val bitrateKbps = if (bitrateBps > 0L) (bitrateBps / 1000L).toInt() else 0
 
-            val isOpus = lowerMime.contains("opus") || codec.contains("opus") || lowerMime.contains("webm")
-            val isAac = lowerMime.contains("mp4a") || lowerMime.contains("m4a") ||
-                lowerMime.contains("mp4") || codec.contains("mp4a")
-
-            var score = bitrateKbps.coerceAtMost(320)
-            when {
-                isOpus -> score += 1000
-                isAac -> score += 900
-                else -> score += 300
-            }
-
-            if (best == null || score > best.score) {
-                best = AudioFormatChoice(
-                    url = directUrl,
-                    mimeType = mimeType,
-                    bitrateKbps = bitrateKbps,
-                    score = score
-                )
-            }
+            candidates += AudioFormatChoice(
+                url = directUrl,
+                mimeType = type,
+                bitrateKbps = bitrateKbps,
+                score = bitrateKbps
+            )
         }
-        return best
+        return candidates.maxByOrNull { it.score }
     }
 
     private fun scoreCandidate(
@@ -566,8 +552,18 @@ class YouTubeStreamResolver(
                 .method(httpMethod, requestBody)
                 .url(url)
                 .header("User-Agent", DESKTOP_USER_AGENT)
+                .header("Cookie", CONSENT_COOKIE)
+                .header("Accept-Language", ACCEPT_LANGUAGE)
 
+            var cookieMerged = false
             for ((headerName, headerValues) in headers) {
+                if (headerName.equals("Cookie", ignoreCase = true) && headerValues.isNotEmpty()) {
+                    val combined = headerValues.joinToString("; ")
+                    val withConsent = if (combined.contains("SOCS=")) combined else "$CONSENT_COOKIE $combined"
+                    requestBuilder.header("Cookie", withConsent)
+                    cookieMerged = true
+                    continue
+                }
                 if (headerValues.size > 1) {
                     requestBuilder.removeHeader(headerName)
                     for (value in headerValues) {
@@ -576,6 +572,9 @@ class YouTubeStreamResolver(
                 } else if (headerValues.size == 1) {
                     requestBuilder.header(headerName, headerValues[0])
                 }
+            }
+            if (!cookieMerged) {
+                requestBuilder.header("Cookie", CONSENT_COOKIE)
             }
 
             client.newCall(requestBuilder.build()).execute().use { response ->
@@ -604,7 +603,9 @@ class YouTubeStreamResolver(
         private const val EXPIRY_SAFETY_MARGIN_MS = 5 * 60 * 1000L
 
         private const val DESKTOP_USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+        private const val CONSENT_COOKIE = "SOCS=CAISEwgDEgk2OTQ0MDU2NDcaAmVuIAEaBgiA_L22Bg;"
+        private const val ACCEPT_LANGUAGE = "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"
 
         private val WATCH_V_REGEX = Regex("[?&]v=([A-Za-z0-9_-]{6,})")
         private val SHORT_URL_REGEX = Regex("youtu\\.be/([A-Za-z0-9_-]{6,})")
@@ -624,10 +625,9 @@ class YouTubeStreamResolver(
             "speed up", "sped up"
         )
 
-        private val PIPED_API_INSTANCES = listOf(
-            "https://pipedapi.kavin.rocks",
-            "https://api.piped.private.coffee",
-            "https://pipedapi.adminforge.de"
+        private val INVIDIOUS_API_INSTANCES = listOf(
+            "https://inv.tux.pizza",
+            "https://invidious.nerdvpn.de"
         )
 
         private val initLock = Any()
