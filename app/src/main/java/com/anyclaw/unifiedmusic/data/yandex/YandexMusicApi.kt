@@ -149,23 +149,44 @@ class YandexMusicApi(
         val status = runCatching { fetchAccountStatus() }.getOrNull()
         val plusTag = status?.let { "plus=${it.hasPlus}" } ?: "plus=?"
 
-        // 1. Primary: signed /get-file-info (try Desktop then Android client header)
+        // 1. Primary: GET /tracks/{id}/download-info — strictly prefer non-preview mp3 with max bitrate
+        val downloadInfoAttempt = runCatching {
+            tryDownloadInfoStream(trackId, plusTag)
+        }
+        val primary = downloadInfoAttempt.getOrNull()
+        if (primary != null && !primary.isPreview) {
+            return@withContext primary
+        }
+
+        // 2. Emergency fallback: signed /get-file-info (try Desktop then Android client header)
         var fileInfoErr = "none"
         for (clientHeader in listOf(FILE_INFO_CLIENT_HEADER, CLIENT_HEADER)) {
             val attempt = runCatching { tryGetFileInfoStreamUrl(trackId, clientHeader) }
             val url = attempt.getOrNull()
             if (!url.isNullOrBlank()) {
+                val primaryNote = primary?.diagnostic ?: downloadInfoAttempt.exceptionOrNull()?.message ?: "none"
                 return@withContext StreamResolution(
                     url = url,
                     isPreview = false,
                     source = "get-file-info",
-                    diagnostic = "get-file-info ok ($plusTag)"
+                    diagnostic = "get-file-info fallback ok ($plusTag, di=$primaryNote)"
                 )
             }
             fileInfoErr = attempt.exceptionOrNull()?.message ?: "empty"
         }
 
-        // 2. Fallback: /tracks/{id}/download-info — strictly prefer non-preview (full track) entries
+        // If download-info returned a preview stream and /get-file-info also failed, return the preview
+        if (primary != null) {
+            val diag = "${primary.diagnostic}, gfi=$fileInfoErr"
+            android.util.Log.w("YandexMusicApi", "Track $trackId preview-only: $diag")
+            return@withContext primary.copy(diagnostic = diag)
+        }
+
+        throw downloadInfoAttempt.exceptionOrNull()
+            ?: IllegalStateException("Нет доступного аудиопотока для этого трека (gfi=$fileInfoErr)")
+    }
+
+    private fun tryDownloadInfoStream(trackId: String, plusTag: String): StreamResolution {
         val infoResponse = get("$BASE_URL/tracks/$trackId/download-info")
         val resultArray = JSONObject(infoResponse)
             .optJSONArray("result")
@@ -185,7 +206,8 @@ class YandexMusicApi(
             val isPreview = item.optBoolean("preview", false)
             if (isPreview) previewCount++ else fullCount++
             val downloadInfoUrl = item.optString("downloadInfoUrl")
-            if (downloadInfoUrl.isBlank()) continue
+                .takeIf { it.isNotBlank() && it != "null" }
+                ?: continue
 
             // Strongly prefer full track (!preview) > mp3 > highest bitrate
             var score = bitrate
@@ -203,8 +225,8 @@ class YandexMusicApi(
         val infoUrl = bestUrl
             ?: throw IllegalStateException("Яндекс Музыка не вернула ссылку на поток")
 
-        val xml = getRaw(infoUrl)
-        val fields = parseDownloadInfoXml(xml)
+        val rawPayload = getRaw(infoUrl)
+        val fields = parseDownloadInfo(rawPayload)
 
         val host = fields["host"] ?: throw IllegalStateException("В ответе отсутствует host")
         val path = fields["path"] ?: throw IllegalStateException("В ответе отсутствует path")
@@ -215,12 +237,8 @@ class YandexMusicApi(
         val sign = md5(SIGN_SALT + normalizedPath.removePrefix("/") + s)
         val finalUrl = "https://$host/get-mp3/$sign/$ts$normalizedPath"
 
-        val diag = "fallback=$bestBitrate kbps, full=$fullCount, preview=$previewCount, $plusTag, gfi=$fileInfoErr"
-        if (bestIsPreview) {
-            android.util.Log.w("YandexMusicApi", "Track $trackId preview-only: $diag")
-        }
-
-        StreamResolution(
+        val diag = "download-info=$bestBitrate kbps, full=$fullCount, preview=$previewCount, $plusTag"
+        return StreamResolution(
             url = finalUrl,
             isPreview = bestIsPreview,
             source = "download-info",
@@ -338,6 +356,31 @@ class YandexMusicApi(
         )
     }
 
+    private fun parseDownloadInfo(payload: String): Map<String, String> {
+        val trimmed = payload.trim()
+        if (trimmed.startsWith("{")) {
+            return parseDownloadInfoJson(trimmed)
+        }
+        return runCatching { parseDownloadInfoXml(trimmed) }
+            .getOrElse { xmlError ->
+                runCatching { parseDownloadInfoJson(trimmed) }
+                    .getOrElse { throw xmlError }
+            }
+    }
+
+    private fun parseDownloadInfoJson(json: String): Map<String, String> {
+        val root = JSONObject(json)
+        val obj = root.optJSONObject("result") ?: root
+        val values = mutableMapOf<String, String>()
+        for (key in listOf("host", "path", "ts", "s")) {
+            val value = obj.optString(key)
+            if (value.isNotBlank() && value != "null") {
+                values[key] = value
+            }
+        }
+        return values
+    }
+
     private fun parseDownloadInfoXml(xml: String): Map<String, String> {
         val values = mutableMapOf<String, String>()
         val factory = XmlPullParserFactory.newInstance()
@@ -381,7 +424,7 @@ class YandexMusicApi(
             requestMethod = "GET"
             connectTimeout = 20_000
             readTimeout = 20_000
-            setRequestProperty("Accept", "application/xml")
+            setRequestProperty("Accept", "application/xml, application/json, */*")
             setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
         }
         return readResponse(conn)
