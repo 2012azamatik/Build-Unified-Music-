@@ -2,11 +2,11 @@ package com.anyclaw.unifiedmusic
 
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import com.anyclaw.unifiedmusic.data.auth.YandexTokenStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -140,6 +140,9 @@ private fun UnifiedMusicApp() {
     val preferences = remember {
         context.getSharedPreferences("unified_music_settings", Context.MODE_PRIVATE)
     }
+    val yandexTokenStore = remember { YandexTokenStore(context) }
+    var isYandexConnected by remember { mutableStateOf(!yandexTokenStore.read().isNullOrBlank()) }
+    var showYandexAuthDialog by remember { mutableStateOf(false) }
 
     var tab by rememberSaveable { mutableStateOf(0) }
     var screen by rememberSaveable { mutableStateOf("main") }
@@ -173,16 +176,6 @@ private fun UnifiedMusicApp() {
         player.seekToDefaultPosition(index)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
-    }
-
-    fun openYandex() {
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.yandex.kz/"))
-            context.startActivity(intent)
-            controller?.pause()
-        }.onFailure {
-            Toast.makeText(context, "Не удалось открыть Яндекс Музыку", Toast.LENGTH_SHORT).show()
-        }
     }
 
     DisposableEffect(controller) {
@@ -257,6 +250,17 @@ private fun UnifiedMusicApp() {
         return
     }
 
+    if (showYandexAuthDialog) {
+        YandexAuthDialog(
+            onDismiss = { showYandexAuthDialog = false },
+            onSuccess = { token ->
+                yandexTokenStore.save(token)
+                isYandexConnected = true
+                showYandexAuthDialog = false
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -318,15 +322,49 @@ private fun UnifiedMusicApp() {
 
                 Spacer(Modifier.height(12.dp))
 
-                Button(
-                    onClick = { openYandex() },
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD600), contentColor = Color.Black)
-                ) {
-                    Icon(Icons.Default.MusicNote, contentDescription = null)
-                    Spacer(Modifier.width(10.dp))
-                    Text(text = "Яндекс Музыка", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                if (isYandexConnected) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = Panel
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = Color(0xFF4ADE80),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = "Яндекс Музыка", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text(text = "Аккаунт подключён", color = Color(0xFF4ADE80), fontSize = 12.sp)
+                            }
+                            TextButton(
+                                onClick = {
+                                    yandexTokenStore.clear()
+                                    isYandexConnected = false
+                                    Toast.makeText(context, "Вы вышли из Яндекс ID", Toast.LENGTH_SHORT).show()
+                                }
+                            ) {
+                                Text("Выйти", color = PinkAccent, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = { showYandexAuthDialog = true },
+                        modifier = Modifier.fillMaxWidth().height(54.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD600), contentColor = Color.Black)
+                    ) {
+                        Icon(Icons.Default.MusicNote, contentDescription = null)
+                        Spacer(Modifier.width(10.dp))
+                        Text(text = "Яндекс Музыка", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    }
                 }
 
                 Spacer(Modifier.height(18.dp))
@@ -395,13 +433,60 @@ private fun UnifiedMusicApp() {
                             Column(modifier = Modifier.padding(18.dp)) {
                                 Text(text = "Яндекс Музыка", color = Accent, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                                 Spacer(Modifier.height(8.dp))
-                                Text(text = "Открыть официальный сервис", color = TextSecondary)
-                                Spacer(Modifier.height(12.dp))
-                                Button(onClick = { openYandex() }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Открыть Яндекс Музыку")
+                                if (isYandexConnected) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = Color(0xFF4ADE80),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(text = "Аккаунт подключён", color = Color(0xFF4ADE80), fontWeight = FontWeight.Medium)
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            yandexTokenStore.clear()
+                                            isYandexConnected = false
+                                            Toast.makeText(context, "Вы вышли из Яндекс ID", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text("Выйти", color = PinkAccent)
+                                    }
+                                } else {
+                                    Text(text = "Вход через Яндекс ID по коду устройства", color = TextSecondary)
+                                    Spacer(Modifier.height(12.dp))
+                                    Button(
+                                        onClick = { showYandexAuthDialog = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFFFFD600),
+                                            contentColor = Color.Black
+                                        )
+                                    ) {
+                                        Text("Войти", fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
+                    }
+                    item {
+                        ComingSoonServiceCard(
+                            title = "Spotify",
+                            description = "Плейлисты, рекомендации и медиатека",
+                            accentColor = Color(0xFF1DB954)
+                        )
+                    }
+                    item {
+                        ComingSoonServiceCard(
+                            title = "YouTube Music",
+                            description = "Треки, клипы и личная коллекция",
+                            accentColor = Color(0xFFFF4E45)
+                        )
                     }
                     item {
                         Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = Panel) {
@@ -617,4 +702,55 @@ private fun UnifiedMusicApp() {
             }
         }
     }
+}
+
+@Composable
+private fun ComingSoonServiceCard(
+    title: String,
+    description: String,
+    accentColor: Color
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = Panel.copy(alpha = 0.75f)
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = title,
+                    color = accentColor,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Accent.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = "Скоро",
+                        color = Accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(text = description, color = TextSecondary, fontSize = 14.sp)
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = {},
+                enabled = false,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Скоро")
+            }
+        }
     }
+}
