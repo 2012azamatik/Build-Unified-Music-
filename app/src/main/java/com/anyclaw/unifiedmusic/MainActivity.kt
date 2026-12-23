@@ -154,6 +154,9 @@ private fun UnifiedMusicApp() {
     val isYandexConnected = yandexToken != null
     val yandexApi = remember(yandexToken) { yandexToken?.let { YandexMusicApi(it) } }
     var showYandexAuthDialog by remember { mutableStateOf(false) }
+    var showManualTokenDialog by remember { mutableStateOf(false) }
+    var manualTokenInput by remember { mutableStateOf("") }
+    var lastStreamDiagnostic by remember { mutableStateOf<String?>(null) }
 
     var tab by rememberSaveable { mutableStateOf(0) }
     var screen by rememberSaveable { mutableStateOf("main") }
@@ -255,7 +258,16 @@ private fun UnifiedMusicApp() {
         coroutineScope.launch {
             resolvingTrackId = track.id
             try {
-                val streamUrl = api.getStreamUrl(track.id)
+                val resolved = api.resolveStream(track.id)
+                lastStreamDiagnostic = resolved.diagnostic
+                if (resolved.isPreview) {
+                    Toast.makeText(
+                        context,
+                        "Превью 30 сек (${resolved.diagnostic})",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                val streamUrl = resolved.url
                 val coverBytes = api.downloadCoverBytes(track.coverUrl)
 
                 val metadataBuilder = MediaMetadata.Builder()
@@ -441,7 +453,56 @@ private fun UnifiedMusicApp() {
             onSuccess = { token ->
                 yandexTokenStore.save(token)
                 yandexToken = token
+                lastStreamDiagnostic = null
                 showYandexAuthDialog = false
+            }
+        )
+    }
+
+    if (showManualTokenDialog) {
+        AlertDialog(
+            onDismissRequest = { showManualTokenDialog = false },
+            containerColor = Panel,
+            title = {
+                Text("Токен Яндекс Музыки", color = TextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Вставьте OAuth-токен с правами доступа к Яндекс Музыке (например, y0_...).",
+                        color = TextSecondary,
+                        fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = manualTokenInput,
+                        onValueChange = { manualTokenInput = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("y0_...") }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = manualTokenInput.trim()
+                        if (trimmed.isNotEmpty()) {
+                            yandexTokenStore.save(trimmed)
+                            yandexToken = trimmed
+                            lastStreamDiagnostic = null
+                            manualTokenInput = ""
+                            showManualTokenDialog = false
+                            Toast.makeText(context, "Токен сохранён", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManualTokenDialog = false }) {
+                    Text("Отмена", color = TextSecondary)
+                }
             }
         )
     }
@@ -705,7 +766,21 @@ private fun UnifiedMusicApp() {
                                         Spacer(Modifier.width(8.dp))
                                         Text(text = "Аккаунт подключён", color = Color(0xFF4ADE80), fontWeight = FontWeight.Medium)
                                     }
-                                    Spacer(Modifier.height(12.dp))
+                                    lastStreamDiagnostic?.let { diag ->
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            text = "Диагностика: $diag",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    TextButton(
+                                        onClick = { showManualTokenDialog = true },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Заменить токен вручную", color = Accent, fontSize = 13.sp)
+                                    }
                                     OutlinedButton(
                                         onClick = { logoutYandex() },
                                         modifier = Modifier.fillMaxWidth(),
@@ -726,6 +801,13 @@ private fun UnifiedMusicApp() {
                                         )
                                     ) {
                                         Text("Войти", fontWeight = FontWeight.Bold)
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    TextButton(
+                                        onClick = { showManualTokenDialog = true },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Вставить токен вручную", color = Accent, fontSize = 13.sp)
                                     }
                                 }
                             }

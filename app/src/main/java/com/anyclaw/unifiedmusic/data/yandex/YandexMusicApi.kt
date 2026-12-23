@@ -20,28 +20,48 @@ data class YandexTrack(
     val durationMs: Long
 )
 
+data class YandexAccountStatus(
+    val uid: Long,
+    val login: String?,
+    val hasPlus: Boolean
+)
+
+data class StreamResolution(
+    val url: String,
+    val isPreview: Boolean,
+    val source: String,
+    val diagnostic: String
+)
+
 class YandexMusicApi(
     private val token: String
 ) {
     @Volatile
     private var cachedUid: Long? = null
 
-    suspend fun fetchAccountUid(): Long = withContext(Dispatchers.IO) {
-        cachedUid?.let { return@withContext it }
+    @Volatile
+    private var cachedStatus: YandexAccountStatus? = null
+
+    suspend fun fetchAccountStatus(): YandexAccountStatus = withContext(Dispatchers.IO) {
+        cachedStatus?.let { return@withContext it }
 
         val response = get("$BASE_URL/account/status")
-        val json = JSONObject(response)
-        val uid = json.optJSONObject("result")
-            ?.optJSONObject("account")
-            ?.optLong("uid", 0L)
-            ?: 0L
-
+        val result = JSONObject(response).optJSONObject("result")
+        val account = result?.optJSONObject("account")
+        val uid = account?.optLong("uid", 0L) ?: 0L
         if (uid <= 0L) {
             throw IllegalStateException("Не удалось получить профиль Яндекс Музыки")
         }
-        cachedUid = uid
-        uid
+        val login = account?.optString("login")?.takeIf { it.isNotBlank() && it != "null" }
+        val hasPlus = result?.optJSONObject("plus")?.optBoolean("hasPlus", false) ?: false
+
+        YandexAccountStatus(uid = uid, login = login, hasPlus = hasPlus).also {
+            cachedUid = uid
+            cachedStatus = it
+        }
     }
+
+    suspend fun fetchAccountUid(): Long = fetchAccountStatus().uid
 
     suspend fun searchTracks(query: String, page: Int = 0): List<YandexTrack> =
         withContext(Dispatchers.IO) {
@@ -123,11 +143,26 @@ class YandexMusicApi(
             }
         }
 
-    suspend fun getStreamUrl(trackId: String): String = withContext(Dispatchers.IO) {
-        // 1. Primary: signed /get-file-info (returns full-length HQ/MP3/AAC stream for Plus accounts)
-        val fileInfoUrl = runCatching { tryGetFileInfoStreamUrl(trackId) }.getOrNull()
-        if (!fileInfoUrl.isNullOrBlank()) {
-            return@withContext fileInfoUrl
+    suspend fun getStreamUrl(trackId: String): String = resolveStream(trackId).url
+
+    suspend fun resolveStream(trackId: String): StreamResolution = withContext(Dispatchers.IO) {
+        val status = runCatching { fetchAccountStatus() }.getOrNull()
+        val plusTag = status?.let { "plus=${it.hasPlus}" } ?: "plus=?"
+
+        // 1. Primary: signed /get-file-info (try Desktop then Android client header)
+        var fileInfoErr = "none"
+        for (clientHeader in listOf(FILE_INFO_CLIENT_HEADER, CLIENT_HEADER)) {
+            val attempt = runCatching { tryGetFileInfoStreamUrl(trackId, clientHeader) }
+            val url = attempt.getOrNull()
+            if (!url.isNullOrBlank()) {
+                return@withContext StreamResolution(
+                    url = url,
+                    isPreview = false,
+                    source = "get-file-info",
+                    diagnostic = "get-file-info ok ($plusTag)"
+                )
+            }
+            fileInfoErr = attempt.exceptionOrNull()?.message ?: "empty"
         }
 
         // 2. Fallback: /tracks/{id}/download-info — strictly prefer non-preview (full track) entries
@@ -139,12 +174,16 @@ class YandexMusicApi(
         var bestUrl: String? = null
         var bestScore = -1
         var bestIsPreview = true
+        var bestBitrate = 0
+        var previewCount = 0
+        var fullCount = 0
 
         for (i in 0 until resultArray.length()) {
             val item = resultArray.optJSONObject(i) ?: continue
             val codec = item.optString("codec")
             val bitrate = item.optInt("bitrateInKbps", 0)
             val isPreview = item.optBoolean("preview", false)
+            if (isPreview) previewCount++ else fullCount++
             val downloadInfoUrl = item.optString("downloadInfoUrl")
             if (downloadInfoUrl.isBlank()) continue
 
@@ -157,6 +196,7 @@ class YandexMusicApi(
                 bestScore = score
                 bestUrl = downloadInfoUrl
                 bestIsPreview = isPreview
+                bestBitrate = bitrate
             }
         }
 
@@ -173,15 +213,22 @@ class YandexMusicApi(
 
         val normalizedPath = if (path.startsWith("/")) path else "/$path"
         val sign = md5(SIGN_SALT + normalizedPath.removePrefix("/") + s)
+        val finalUrl = "https://$host/get-mp3/$sign/$ts$normalizedPath"
 
+        val diag = "fallback=$bestBitrate kbps, full=$fullCount, preview=$previewCount, $plusTag, gfi=$fileInfoErr"
         if (bestIsPreview) {
-            android.util.Log.w("YandexMusicApi", "Track $trackId returned preview-only stream")
+            android.util.Log.w("YandexMusicApi", "Track $trackId preview-only: $diag")
         }
 
-        "https://$host/get-mp3/$sign/$ts$normalizedPath"
+        StreamResolution(
+            url = finalUrl,
+            isPreview = bestIsPreview,
+            source = "download-info",
+            diagnostic = diag
+        )
     }
 
-    private fun tryGetFileInfoStreamUrl(trackId: String): String? {
+    private fun tryGetFileInfoStreamUrl(trackId: String, clientHeader: String): String? {
         val ts = (System.currentTimeMillis() / 1000L).toString()
         val quality = "hq"
         val codecs = "mp3,aac,he-aac"
@@ -201,7 +248,7 @@ class YandexMusicApi(
             setRequestProperty("Authorization", "OAuth $token")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Accept-Language", "ru")
-            setRequestProperty("X-Yandex-Music-Client", FILE_INFO_CLIENT_HEADER)
+            setRequestProperty("X-Yandex-Music-Client", clientHeader)
         }
         val response = readResponse(conn)
         val downloadInfo = JSONObject(response).optJSONObject("result")?.optJSONObject("downloadInfo")
