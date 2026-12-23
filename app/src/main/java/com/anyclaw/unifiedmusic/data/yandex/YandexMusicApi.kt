@@ -1,0 +1,326 @@
+package com.anyclaw.unifiedmusic.data.yandex
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.StringReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+
+data class YandexTrack(
+    val id: String,
+    val albumId: String?,
+    val title: String,
+    val artist: String,
+    val coverUrl: String?,
+    val durationMs: Long
+)
+
+class YandexMusicApi(
+    private val token: String
+) {
+    @Volatile
+    private var cachedUid: Long? = null
+
+    suspend fun fetchAccountUid(): Long = withContext(Dispatchers.IO) {
+        cachedUid?.let { return@withContext it }
+
+        val response = get("$BASE_URL/account/status")
+        val json = JSONObject(response)
+        val uid = json.optJSONObject("result")
+            ?.optJSONObject("account")
+            ?.optLong("uid", 0L)
+            ?: 0L
+
+        if (uid <= 0L) {
+            throw IllegalStateException("Не удалось получить профиль Яндекс Музыки")
+        }
+        cachedUid = uid
+        uid
+    }
+
+    suspend fun searchTracks(query: String, page: Int = 0): List<YandexTrack> =
+        withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return@withContext emptyList()
+
+            val encoded = URLEncoder.encode(trimmed, "UTF-8")
+            val response = get("$BASE_URL/search?text=$encoded&type=track&page=$page&nocorrect=false")
+            val results = JSONObject(response)
+                .optJSONObject("result")
+                ?.optJSONObject("tracks")
+                ?.optJSONArray("results")
+                ?: return@withContext emptyList()
+
+            buildList {
+                for (i in 0 until results.length()) {
+                    val obj = results.optJSONObject(i) ?: continue
+                    parseTrack(obj)?.let(::add)
+                }
+            }
+        }
+
+    suspend fun fetchLikedTracks(limit: Int = 50): List<YandexTrack> =
+        withContext(Dispatchers.IO) {
+            val uid = fetchAccountUid()
+            val response = get("$BASE_URL/users/$uid/likes/tracks")
+            val tracksArray = JSONObject(response)
+                .optJSONObject("result")
+                ?.optJSONObject("library")
+                ?.optJSONArray("tracks")
+                ?: return@withContext emptyList()
+
+            val ids = buildList {
+                val count = minOf(tracksArray.length(), limit)
+                for (i in 0 until count) {
+                    val obj = tracksArray.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val albumId = obj.optString("albumId").takeIf { it.isNotBlank() && it != "null" }
+                    add(if (albumId != null) "$id:$albumId" else id)
+                }
+            }
+
+            if (ids.isEmpty()) return@withContext emptyList()
+
+            val body = "track-ids=" + URLEncoder.encode(ids.joinToString(","), "UTF-8")
+            val detailsResponse = postForm("$BASE_URL/tracks", body)
+            val detailsArray = JSONObject(detailsResponse)
+                .optJSONArray("result")
+                ?: return@withContext emptyList()
+
+            buildList {
+                for (i in 0 until detailsArray.length()) {
+                    val obj = detailsArray.optJSONObject(i) ?: continue
+                    parseTrack(obj)?.let(::add)
+                }
+            }
+        }
+
+    suspend fun fetchChartTracks(limit: Int = 30): List<YandexTrack> =
+        withContext(Dispatchers.IO) {
+            val response = try {
+                get("$BASE_URL/landing3/chart/kz")
+            } catch (_: Exception) {
+                get("$BASE_URL/landing3/chart/world")
+            }
+
+            val items = JSONObject(response)
+                .optJSONObject("result")
+                ?.optJSONObject("chart")
+                ?.optJSONArray("tracks")
+                ?: return@withContext emptyList()
+
+            buildList {
+                val count = minOf(items.length(), limit)
+                for (i in 0 until count) {
+                    val trackObj = items.optJSONObject(i)?.optJSONObject("track") ?: continue
+                    parseTrack(trackObj)?.let(::add)
+                }
+            }
+        }
+
+    suspend fun getStreamUrl(trackId: String): String = withContext(Dispatchers.IO) {
+        val infoResponse = get("$BASE_URL/tracks/$trackId/download-info")
+        val resultArray = JSONObject(infoResponse)
+            .optJSONArray("result")
+            ?: throw IllegalStateException("Нет доступного аудиопотока для этого трека")
+
+        var bestUrl: String? = null
+        var bestBitrate = -1
+
+        for (i in 0 until resultArray.length()) {
+            val item = resultArray.optJSONObject(i) ?: continue
+            val codec = item.optString("codec")
+            val bitrate = item.optInt("bitrateInKbps", 0)
+            val downloadInfoUrl = item.optString("downloadInfoUrl")
+            if (downloadInfoUrl.isBlank()) continue
+
+            val score = if (codec.equals("mp3", ignoreCase = true)) bitrate + 10_000 else bitrate
+            if (score > bestBitrate) {
+                bestBitrate = score
+                bestUrl = downloadInfoUrl
+            }
+        }
+
+        val infoUrl = bestUrl
+            ?: throw IllegalStateException("Яндекс Музыка не вернула ссылку на поток")
+
+        val xml = getRaw(infoUrl)
+        val fields = parseDownloadInfoXml(xml)
+
+        val host = fields["host"] ?: throw IllegalStateException("В ответе отсутствует host")
+        val path = fields["path"] ?: throw IllegalStateException("В ответе отсутствует path")
+        val ts = fields["ts"] ?: throw IllegalStateException("В ответе отсутствует ts")
+        val s = fields["s"] ?: throw IllegalStateException("В ответе отсутствует подпись s")
+
+        val normalizedPath = if (path.startsWith("/")) path else "/$path"
+        val sign = md5(SIGN_SALT + normalizedPath.removePrefix("/") + s)
+
+        "https://$host/get-mp3/$sign/$ts$normalizedPath"
+    }
+
+    suspend fun downloadCoverBytes(url: String?): ByteArray? = withContext(Dispatchers.IO) {
+        if (url.isNullOrBlank()) return@withContext null
+        runCatching {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+            }
+            try {
+                if (conn.responseCode in 200..299) {
+                    conn.inputStream.use { it.readBytes() }
+                } else {
+                    null
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun parseTrack(obj: JSONObject): YandexTrack? {
+        val id = obj.optString("id").takeIf { it.isNotBlank() && it != "null" } ?: return null
+        val available = obj.optBoolean("available", true)
+        if (!available) return null
+
+        val title = obj.optString("title").takeIf { it.isNotBlank() } ?: return null
+
+        val artistsArray = obj.optJSONArray("artists")
+        val artist = buildString {
+            if (artistsArray != null) {
+                for (i in 0 until artistsArray.length()) {
+                    val name = artistsArray.optJSONObject(i)?.optString("name").orEmpty()
+                    if (name.isNotBlank()) {
+                        if (isNotEmpty()) append(", ")
+                        append(name)
+                    }
+                }
+            }
+        }.ifBlank { "Неизвестный исполнитель" }
+
+        val albumsArray = obj.optJSONArray("albums")
+        val firstAlbum = albumsArray?.optJSONObject(0)
+        val albumId = firstAlbum?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
+
+        val coverTemplate = obj.optString("coverUri")
+            .takeIf { it.isNotBlank() && it != "null" }
+            ?: firstAlbum?.optString("coverUri")?.takeIf { it.isNotBlank() && it != "null" }
+
+        val coverUrl = coverTemplate?.let {
+            val resolved = it.replace("%%", "400x400")
+            if (resolved.startsWith("http")) resolved else "https://$resolved"
+        }
+
+        val durationMs = obj.optLong("durationMs", 0L)
+
+        return YandexTrack(
+            id = id,
+            albumId = albumId,
+            title = title,
+            artist = artist,
+            coverUrl = coverUrl,
+            durationMs = durationMs
+        )
+    }
+
+    private fun parseDownloadInfoXml(xml: String): Map<String, String> {
+        val values = mutableMapOf<String, String>()
+        val factory = XmlPullParserFactory.newInstance()
+        val parser = factory.newPullParser()
+        parser.setInput(StringReader(xml))
+
+        var currentTag: String? = null
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            when (eventType) {
+                XmlPullParser.START_TAG -> currentTag = parser.name
+                XmlPullParser.TEXT -> {
+                    val tag = currentTag
+                    val text = parser.text?.trim().orEmpty()
+                    if (tag != null && text.isNotEmpty()) {
+                        values[tag] = text
+                    }
+                }
+                XmlPullParser.END_TAG -> currentTag = null
+            }
+            eventType = parser.next()
+        }
+        return values
+    }
+
+    private fun get(urlString: String): String {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 20_000
+            setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept-Language", "ru")
+            setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
+        }
+        return readResponse(conn)
+    }
+
+    private fun getRaw(urlString: String): String {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 20_000
+            setRequestProperty("Accept", "application/xml")
+            setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
+        }
+        return readResponse(conn)
+    }
+
+    private fun postForm(urlString: String, body: String): String {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 20_000
+            readTimeout = 20_000
+            setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept-Language", "ru")
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
+        }
+        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        return readResponse(conn)
+    }
+
+    private fun readResponse(conn: HttpURLConnection): String {
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (code !in 200..299) {
+                val message = when (code) {
+                    401 -> "Токен Яндекс ID недействителен или истёк. Войдите заново."
+                    403 -> "Доступ запрещён (возможно, нужна подписка Яндекс Плюс)."
+                    404 -> "Трек или раздел не найден."
+                    else -> "Ошибка Яндекс Музыки (HTTP $code)"
+                }
+                throw IllegalStateException(message)
+            }
+            return text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun md5(input: String): String {
+        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private const val BASE_URL = "https://api.music.yandex.net"
+        private const val CLIENT_HEADER = "YandexMusicAndroid/24023613"
+        private const val SIGN_SALT = "XGRlBW9FXlekgbPrRHuSiA"
+    }
+}

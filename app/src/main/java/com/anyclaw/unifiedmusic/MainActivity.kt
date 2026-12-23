@@ -16,8 +16,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -33,16 +36,21 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.anyclaw.unifiedmusic.data.yandex.YandexMusicApi
+import com.anyclaw.unifiedmusic.data.yandex.YandexTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val AppBackground = Color(0xFF100E17)
@@ -140,14 +148,30 @@ private fun UnifiedMusicApp() {
     val preferences = remember {
         context.getSharedPreferences("unified_music_settings", Context.MODE_PRIVATE)
     }
+    val coroutineScope = rememberCoroutineScope()
     val yandexTokenStore = remember { YandexTokenStore(context) }
-    var isYandexConnected by remember { mutableStateOf(!yandexTokenStore.read().isNullOrBlank()) }
+    var yandexToken by remember { mutableStateOf(yandexTokenStore.read()?.takeIf { it.isNotBlank() }) }
+    val isYandexConnected = yandexToken != null
+    val yandexApi = remember(yandexToken) { yandexToken?.let { YandexMusicApi(it) } }
     var showYandexAuthDialog by remember { mutableStateOf(false) }
 
     var tab by rememberSaveable { mutableStateOf(0) }
     var screen by rememberSaveable { mutableStateOf("main") }
     var query by rememberSaveable { mutableStateOf("") }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
+
+    var homeSource by rememberSaveable { mutableStateOf("queue") }
+    var searchSource by rememberSaveable { mutableStateOf("queue") }
+    var librarySource by rememberSaveable { mutableStateOf("all") }
+
+    var yandexLikedTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
+    var yandexChartTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
+    var yandexSearchTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
+    var yandexLoading by remember { mutableStateOf(false) }
+    var yandexError by remember { mutableStateOf<String?>(null) }
+    var resolvingTrackId by remember { mutableStateOf<String?>(null) }
+    val yandexCovers = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val loadedYandexCoverIds = remember { mutableStateMapOf<String, Boolean>() }
 
     var favorites by remember {
         mutableStateOf(preferences.getStringSet("favorites", emptySet())?.toSet() ?: emptySet())
@@ -164,6 +188,130 @@ private fun UnifiedMusicApp() {
 
     val loadedArtworkKeys = remember { mutableStateMapOf<String, Boolean>() }
     val trackArtworks = remember { mutableStateMapOf<String, ImageBitmap>() }
+
+    fun logoutYandex() {
+        yandexTokenStore.clear()
+        yandexToken = null
+        homeSource = "queue"
+        searchSource = "queue"
+        librarySource = if (onlyFavorites) "favorites" else "all"
+        yandexLikedTracks = emptyList()
+        yandexChartTracks = emptyList()
+        yandexSearchTracks = emptyList()
+        yandexError = null
+        Toast.makeText(context, "Вы вышли из Яндекс ID", Toast.LENGTH_SHORT).show()
+    }
+
+    fun loadYandexLiked() {
+        val api = yandexApi ?: return
+        coroutineScope.launch {
+            yandexLoading = true
+            yandexError = null
+            runCatching { api.fetchLikedTracks() }
+                .onSuccess { yandexLikedTracks = it }
+                .onFailure { yandexError = it.message ?: "Не удалось загрузить треки" }
+            yandexLoading = false
+        }
+    }
+
+    fun loadYandexChart() {
+        val api = yandexApi ?: return
+        coroutineScope.launch {
+            yandexLoading = true
+            yandexError = null
+            runCatching { api.fetchChartTracks() }
+                .onSuccess { yandexChartTracks = it }
+                .onFailure { yandexError = it.message ?: "Не удалось загрузить чарт" }
+            yandexLoading = false
+        }
+    }
+
+    fun searchYandex(searchQuery: String) {
+        val api = yandexApi ?: return
+        val trimmed = searchQuery.trim()
+        if (trimmed.isEmpty()) {
+            yandexSearchTracks = emptyList()
+            yandexError = null
+            return
+        }
+        coroutineScope.launch {
+            yandexLoading = true
+            yandexError = null
+            runCatching { api.searchTracks(trimmed) }
+                .onSuccess { yandexSearchTracks = it }
+                .onFailure { yandexError = it.message ?: "Ошибка поиска в Яндекс Музыке" }
+            yandexLoading = false
+        }
+    }
+
+    fun playYandexTrack(track: YandexTrack) {
+        val api = yandexApi ?: return
+        val player = controller ?: run {
+            Toast.makeText(context, "Проигрыватель ещё подключается", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (resolvingTrackId != null) return
+
+        coroutineScope.launch {
+            resolvingTrackId = track.id
+            try {
+                val streamUrl = api.getStreamUrl(track.id)
+                val coverBytes = api.downloadCoverBytes(track.coverUrl)
+
+                val metadataBuilder = MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                if (coverBytes != null) {
+                    metadataBuilder.setArtworkData(coverBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }
+
+                val mediaId = "yandex:${track.id}"
+                val item = MediaItem.Builder()
+                    .setUri(Uri.parse(streamUrl))
+                    .setMediaId(mediaId)
+                    .setMediaMetadata(metadataBuilder.build())
+                    .build()
+
+                if (coverBytes != null) {
+                    val decoded = withContext(Dispatchers.Default) {
+                        decodeSampledArtwork(coverBytes, 192)
+                    }
+                    if (decoded != null) {
+                        trackArtworks[streamUrl] = decoded
+                        yandexCovers[track.id] = decoded
+                    }
+                }
+
+                var existingIndex = -1
+                for (i in 0 until player.mediaItemCount) {
+                    if (player.getMediaItemAt(i).mediaId == mediaId) {
+                        existingIndex = i
+                        break
+                    }
+                }
+
+                val targetIndex = if (existingIndex >= 0) {
+                    player.replaceMediaItem(existingIndex, item)
+                    existingIndex
+                } else {
+                    player.addMediaItem(item)
+                    player.mediaItemCount - 1
+                }
+
+                player.seekToDefaultPosition(targetIndex)
+                player.prepare()
+                player.play()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    context,
+                    e.message ?: "Не удалось запустить трек",
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                resolvingTrackId = null
+            }
+        }
+    }
 
     fun changeFavorite(id: String) {
         favorites = if (id in favorites) favorites - id else favorites + id
@@ -233,6 +381,43 @@ private fun UnifiedMusicApp() {
         }
     }
 
+    val activeYandexTracks: List<YandexTrack>? = when {
+        tab == 0 && homeSource == "likes" && isYandexConnected -> yandexLikedTracks
+        tab == 0 && homeSource == "chart" && isYandexConnected -> yandexChartTracks
+        tab == 1 && searchSource == "yandex" && isYandexConnected -> yandexSearchTracks
+        tab == 2 && librarySource == "yandex" && isYandexConnected -> yandexLikedTracks
+        else -> null
+    }
+
+    LaunchedEffect(tab, searchSource, query, yandexApi) {
+        if (tab == 1 && searchSource == "yandex" && yandexApi != null) {
+            val trimmed = query.trim()
+            if (trimmed.length >= 2) {
+                delay(450)
+                searchYandex(trimmed)
+            } else if (trimmed.isEmpty()) {
+                yandexSearchTracks = emptyList()
+                yandexError = null
+            }
+        }
+    }
+
+    LaunchedEffect(activeYandexTracks, yandexApi) {
+        val api = yandexApi ?: return@LaunchedEffect
+        val tracks = activeYandexTracks ?: return@LaunchedEffect
+        for (track in tracks) {
+            val url = track.coverUrl ?: continue
+            if (loadedYandexCoverIds.containsKey(track.id)) continue
+            loadedYandexCoverIds[track.id] = true
+            val bitmap = withContext(Dispatchers.IO) {
+                api.downloadCoverBytes(url)?.let { decodeSampledArtwork(it, 160) }
+            }
+            if (bitmap != null) {
+                yandexCovers[track.id] = bitmap
+            }
+        }
+    }
+
     val miniCover by produceState<ImageBitmap?>(initialValue = null, key1 = currentArtworkBytes) {
         value = null
         val bytes = currentArtworkBytes ?: return@produceState
@@ -255,7 +440,7 @@ private fun UnifiedMusicApp() {
             onDismiss = { showYandexAuthDialog = false },
             onSuccess = { token ->
                 yandexTokenStore.save(token)
-                isYandexConnected = true
+                yandexToken = token
                 showYandexAuthDialog = false
             }
         )
@@ -343,13 +528,7 @@ private fun UnifiedMusicApp() {
                                 Text(text = "Яндекс Музыка", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                 Text(text = "Аккаунт подключён", color = Color(0xFF4ADE80), fontSize = 12.sp)
                             }
-                            TextButton(
-                                onClick = {
-                                    yandexTokenStore.clear()
-                                    isYandexConnected = false
-                                    Toast.makeText(context, "Вы вышли из Яндекс ID", Toast.LENGTH_SHORT).show()
-                                }
-                            ) {
+                            TextButton(onClick = { logoutYandex() }) {
                                 Text("Выйти", color = PinkAccent, fontWeight = FontWeight.SemiBold)
                             }
                         }
@@ -367,8 +546,34 @@ private fun UnifiedMusicApp() {
                     }
                 }
 
-                Spacer(Modifier.height(18.dp))
-                Text(text = "Очередь воспроизведения", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                Spacer(Modifier.height(16.dp))
+                if (isYandexConnected) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = homeSource == "queue",
+                            onClick = { homeSource = "queue" },
+                            label = { Text("Очередь") }
+                        )
+                        FilterChip(
+                            selected = homeSource == "likes",
+                            onClick = {
+                                homeSource = "likes"
+                                if (yandexLikedTracks.isEmpty()) loadYandexLiked()
+                            },
+                            label = { Text("Мне нравится") }
+                        )
+                        FilterChip(
+                            selected = homeSource == "chart",
+                            onClick = {
+                                homeSource = "chart"
+                                if (yandexChartTracks.isEmpty()) loadYandexChart()
+                            },
+                            label = { Text("Чарт") }
+                        )
+                    }
+                } else {
+                    Text(text = "Очередь воспроизведения", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                }
                 Spacer(Modifier.height(10.dp))
             }
 
@@ -379,34 +584,90 @@ private fun UnifiedMusicApp() {
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     shape = RoundedCornerShape(18.dp),
-                    placeholder = { Text("Название трека") },
+                    placeholder = {
+                        Text(
+                            if (searchSource == "yandex" && isYandexConnected) {
+                                "Трек или исполнитель в Яндексе"
+                            } else {
+                                "Название трека"
+                            }
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
+                            IconButton(
+                                onClick = {
+                                    query = ""
+                                    yandexSearchTracks = emptyList()
+                                    yandexError = null
+                                }
+                            ) {
                                 Icon(Icons.Default.Close, contentDescription = "Очистить")
                             }
                         }
-                    }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            if (searchSource == "yandex" && isYandexConnected) {
+                                searchYandex(query)
+                            }
+                        }
+                    )
                 )
-                Spacer(Modifier.height(16.dp))
+                if (isYandexConnected) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = searchSource == "queue",
+                            onClick = { searchSource = "queue" },
+                            label = { Text("В очереди") }
+                        )
+                        FilterChip(
+                            selected = searchSource == "yandex",
+                            onClick = {
+                                searchSource = "yandex"
+                                if (query.trim().length >= 2) searchYandex(query)
+                            },
+                            label = { Text("Яндекс Музыка") }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
             }
 
             if (tab == 2) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
-                        selected = !onlyFavorites,
-                        onClick = { onlyFavorites = false },
+                        selected = librarySource == "all",
+                        onClick = {
+                            librarySource = "all"
+                            onlyFavorites = false
+                        },
                         label = { Text("Все треки") }
                     )
                     FilterChip(
-                        selected = onlyFavorites,
-                        onClick = { onlyFavorites = true },
+                        selected = librarySource == "favorites",
+                        onClick = {
+                            librarySource = "favorites"
+                            onlyFavorites = true
+                        },
                         label = { Text("Избранное") },
                         leadingIcon = {
                             Icon(Icons.Default.Favorite, contentDescription = null, tint = PinkAccent, modifier = Modifier.size(18.dp))
                         }
                     )
+                    if (isYandexConnected) {
+                        FilterChip(
+                            selected = librarySource == "yandex",
+                            onClick = {
+                                librarySource = "yandex"
+                                if (yandexLikedTracks.isEmpty()) loadYandexLiked()
+                            },
+                            label = { Text("Яндекс") }
+                        )
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
             }
@@ -446,11 +707,7 @@ private fun UnifiedMusicApp() {
                                     }
                                     Spacer(Modifier.height(12.dp))
                                     OutlinedButton(
-                                        onClick = {
-                                            yandexTokenStore.clear()
-                                            isYandexConnected = false
-                                            Toast.makeText(context, "Вы вышли из Яндекс ID", Toast.LENGTH_SHORT).show()
-                                        },
+                                        onClick = { logoutYandex() },
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(12.dp)
                                     ) {
@@ -502,6 +759,32 @@ private fun UnifiedMusicApp() {
                     }
                     item { Spacer(Modifier.height(16.dp)) }
                 }
+            } else if (activeYandexTracks != null) {
+                val emptyMessage = when {
+                    tab == 1 && query.trim().length < 2 -> "Введите название трека или исполнителя"
+                    tab == 1 -> "В Яндекс Музыке ничего не найдено"
+                    tab == 0 && homeSource == "chart" -> "Чарт пока пуст"
+                    else -> "В «Мне нравится» пока нет треков"
+                }
+                YandexTrackList(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    tracks = activeYandexTracks,
+                    covers = yandexCovers,
+                    loading = yandexLoading,
+                    error = yandexError,
+                    emptyMessage = emptyMessage,
+                    currentMediaId = queue.getOrNull(currentIndex)?.mediaId,
+                    isPlaying = playing,
+                    resolvingTrackId = resolvingTrackId,
+                    onRetry = {
+                        when {
+                            tab == 1 -> searchYandex(query)
+                            tab == 0 && homeSource == "chart" -> loadYandexChart()
+                            else -> loadYandexLiked()
+                        }
+                    },
+                    onTrackClick = { playYandexTrack(it) }
+                )
             } else {
                 val visibleTracks = queue.withIndex().filter { indexed ->
                     val item = indexed.value
@@ -750,6 +1033,166 @@ private fun ComingSoonServiceCard(
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text("Скоро")
+            }
+        }
+    }
+}
+
+@Composable
+private fun YandexTrackList(
+    modifier: Modifier = Modifier,
+    tracks: List<YandexTrack>,
+    covers: Map<String, ImageBitmap>,
+    loading: Boolean,
+    error: String?,
+    emptyMessage: String,
+    currentMediaId: String?,
+    isPlaying: Boolean,
+    resolvingTrackId: String?,
+    onRetry: () -> Unit,
+    onTrackClick: (YandexTrack) -> Unit
+) {
+    when {
+        loading -> {
+            Box(
+                modifier = modifier,
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = Accent)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Загрузка из Яндекс Музыки…", color = TextSecondary, fontSize = 14.sp)
+                }
+            }
+        }
+        error != null -> {
+            Box(
+                modifier = modifier,
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                ) {
+                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = PinkAccent, modifier = Modifier.size(48.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(text = error, color = TextPrimary, fontSize = 14.sp)
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick = onRetry, shape = RoundedCornerShape(14.dp)) {
+                        Text("Повторить")
+                    }
+                }
+            }
+        }
+        tracks.isEmpty() -> {
+            Box(
+                modifier = modifier,
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.MusicNote, contentDescription = null, tint = Accent, modifier = Modifier.size(56.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(text = emptyMessage, color = TextSecondary, fontSize = 15.sp)
+                }
+            }
+        }
+        else -> {
+            LazyColumn(
+                modifier = modifier,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(tracks, key = { it.id }) { track ->
+                    val selected = currentMediaId == "yandex:${track.id}"
+                    val resolving = resolvingTrackId == track.id
+                    val cover = covers[track.id]
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = resolvingTrackId == null) {
+                            onTrackClick(track)
+                        },
+                        color = if (selected) Color(0xFF392754) else Panel,
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Accent.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (cover != null) {
+                                    Image(
+                                        bitmap = cover,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    if (selected && isPlaying) {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Equalizer,
+                                                contentDescription = null,
+                                                tint = Accent,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = if (selected && isPlaying) Icons.Default.Equalizer else Icons.Default.MusicNote,
+                                        contentDescription = null,
+                                        tint = Accent,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.width(12.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    color = if (selected) Accent else TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = track.artist,
+                                    color = TextSecondary,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (resolving) {
+                                CircularProgressIndicator(
+                                    color = Accent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.padding(end = 8.dp).size(22.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (selected && isPlaying) Icons.Default.GraphicEq else Icons.Default.PlayArrow,
+                                    contentDescription = "Воспроизвести",
+                                    tint = if (selected) Accent else TextSecondary,
+                                    modifier = Modifier.padding(end = 6.dp).size(26.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(12.dp)) }
             }
         }
     }
