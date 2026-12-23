@@ -124,25 +124,39 @@ class YandexMusicApi(
         }
 
     suspend fun getStreamUrl(trackId: String): String = withContext(Dispatchers.IO) {
+        // 1. Primary: signed /get-file-info (returns full-length HQ/MP3/AAC stream for Plus accounts)
+        val fileInfoUrl = runCatching { tryGetFileInfoStreamUrl(trackId) }.getOrNull()
+        if (!fileInfoUrl.isNullOrBlank()) {
+            return@withContext fileInfoUrl
+        }
+
+        // 2. Fallback: /tracks/{id}/download-info — strictly prefer non-preview (full track) entries
         val infoResponse = get("$BASE_URL/tracks/$trackId/download-info")
         val resultArray = JSONObject(infoResponse)
             .optJSONArray("result")
             ?: throw IllegalStateException("Нет доступного аудиопотока для этого трека")
 
         var bestUrl: String? = null
-        var bestBitrate = -1
+        var bestScore = -1
+        var bestIsPreview = true
 
         for (i in 0 until resultArray.length()) {
             val item = resultArray.optJSONObject(i) ?: continue
             val codec = item.optString("codec")
             val bitrate = item.optInt("bitrateInKbps", 0)
+            val isPreview = item.optBoolean("preview", false)
             val downloadInfoUrl = item.optString("downloadInfoUrl")
             if (downloadInfoUrl.isBlank()) continue
 
-            val score = if (codec.equals("mp3", ignoreCase = true)) bitrate + 10_000 else bitrate
-            if (score > bestBitrate) {
-                bestBitrate = score
+            // Strongly prefer full track (!preview) > mp3 > highest bitrate
+            var score = bitrate
+            if (codec.equals("mp3", ignoreCase = true)) score += 10_000
+            if (!isPreview) score += 1_000_000
+
+            if (score > bestScore) {
+                bestScore = score
                 bestUrl = downloadInfoUrl
+                bestIsPreview = isPreview
             }
         }
 
@@ -160,7 +174,56 @@ class YandexMusicApi(
         val normalizedPath = if (path.startsWith("/")) path else "/$path"
         val sign = md5(SIGN_SALT + normalizedPath.removePrefix("/") + s)
 
+        if (bestIsPreview) {
+            android.util.Log.w("YandexMusicApi", "Track $trackId returned preview-only stream")
+        }
+
         "https://$host/get-mp3/$sign/$ts$normalizedPath"
+    }
+
+    private fun tryGetFileInfoStreamUrl(trackId: String): String? {
+        val ts = (System.currentTimeMillis() / 1000L).toString()
+        val quality = "hq"
+        val codecs = "mp3,aac,he-aac"
+        val transports = "raw"
+        val dataToSign = "$ts$trackId$quality${codecs.replace(",", "")}$transports"
+        val sign = hmacSha256Base64NoPad(FILE_INFO_SECRET, dataToSign)
+
+        val encodedSign = URLEncoder.encode(sign, "UTF-8")
+        val encodedCodecs = URLEncoder.encode(codecs, "UTF-8")
+        val url = "$BASE_URL/get-file-info?ts=$ts&trackId=$trackId&quality=$quality" +
+            "&codecs=$encodedCodecs&transports=$transports&sign=$encodedSign"
+
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 20_000
+            setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept-Language", "ru")
+            setRequestProperty("X-Yandex-Music-Client", FILE_INFO_CLIENT_HEADER)
+        }
+        val response = readResponse(conn)
+        val downloadInfo = JSONObject(response).optJSONObject("result")?.optJSONObject("downloadInfo")
+            ?: return null
+
+        val directUrl = downloadInfo.optString("url").takeIf { it.isNotBlank() && it != "null" }
+        if (directUrl != null) return directUrl
+
+        val urls = downloadInfo.optJSONArray("urls")
+        if (urls != null && urls.length() > 0) {
+            val first = urls.optString(0)
+            if (first.isNotBlank() && first != "null") return first
+        }
+        return null
+    }
+
+    private fun hmacSha256Base64NoPad(secret: String, data: String): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        val keySpec = javax.crypto.spec.SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256")
+        mac.init(keySpec)
+        val raw = mac.doFinal(data.toByteArray(Charsets.UTF_8))
+        return android.util.Base64.encodeToString(raw, android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
     }
 
     suspend fun downloadCoverBytes(url: String?): ByteArray? = withContext(Dispatchers.IO) {
@@ -321,6 +384,8 @@ class YandexMusicApi(
     companion object {
         private const val BASE_URL = "https://api.music.yandex.net"
         private const val CLIENT_HEADER = "YandexMusicAndroid/24023613"
+        private const val FILE_INFO_CLIENT_HEADER = "YandexMusicDesktopAppWindows/5.13.2"
+        private const val FILE_INFO_SECRET = "kzqU4XhfCaY6B6JTHODeq5"
         private const val SIGN_SALT = "XGRlBW9FXlekgbPrRHuSiA"
     }
 }
