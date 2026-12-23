@@ -1,5 +1,6 @@
 package com.anyclaw.unifiedmusic.data.stream
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -61,13 +62,22 @@ class YouTubeStreamResolver(
         val clientIdHeader: String,
         val endpointUrl: String,
         val userAgent: String,
+        val deviceMake: String? = null,
         val deviceModel: String? = null,
         val osName: String? = null,
-        val osVersion: String? = null
+        val osVersion: String? = null,
+        val androidSdkVersion: Int? = null,
+        val thirdPartyEmbedUrl: String? = null
     )
 
     private val searchCache = ConcurrentHashMap<String, SearchCandidate>()
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
+
+    @Volatile
+    private var cachedSignatureTimestamp: Int? = null
+
+    @Volatile
+    private var cachedSignatureTimestampExpiresAtMs: Long = 0L
 
     suspend fun resolve(
         title: String,
@@ -344,28 +354,90 @@ class YouTubeStreamResolver(
         matchedArtist: String?,
         fallbackDurationMs: Long
     ): ResolvedAudioStream {
-        var lastError: String? = null
+        val signatureTimestamp = getOrFetchSignatureTimestamp(videoId)
+        val errors = mutableListOf<String>()
 
         for (profile in PLAYER_CLIENTS) {
             val attempt = runCatching {
-                requestPlayerStream(profile, videoId, matchedTitle, matchedArtist, fallbackDurationMs)
+                requestPlayerStream(
+                    profile = profile,
+                    videoId = videoId,
+                    signatureTimestamp = signatureTimestamp,
+                    matchedTitle = matchedTitle,
+                    matchedArtist = matchedArtist,
+                    fallbackDurationMs = fallbackDurationMs
+                )
             }
             val stream = attempt.getOrNull()
             if (stream != null) {
+                Log.i(TAG, "Resolved $videoId via ${profile.name} (${stream.diagnostic})")
                 putStreamCache(videoId, stream)
                 return stream
             }
-            lastError = attempt.exceptionOrNull()?.message
+            val reason = attempt.exceptionOrNull()?.message ?: "unknown error"
+            Log.w(TAG, "Player profile ${profile.name} failed for $videoId: $reason")
+            errors += reason
         }
 
-        throw IllegalStateException(
-            lastError ?: "YouTube Music не вернул прямой аудиопоток"
-        )
+        val combinedError = if (errors.isNotEmpty()) {
+            errors.joinToString(" | ")
+        } else {
+            "YouTube Music не вернул прямой аудиопоток"
+        }
+        throw IllegalStateException(combinedError)
+    }
+
+    private fun getOrFetchSignatureTimestamp(videoId: String): Int? {
+        val now = System.currentTimeMillis()
+        val cached = cachedSignatureTimestamp
+        if (cached != null && now < cachedSignatureTimestampExpiresAtMs) {
+            return cached
+        }
+
+        val fetched = runCatching {
+            val embedRequest = Request.Builder()
+                .url("https://www.youtube.com/embed/$videoId")
+                .header("User-Agent", DESKTOP_USER_AGENT)
+                .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
+                .build()
+            val embedHtml = httpClient.newCall(embedRequest).execute().use { response ->
+                if (!response.isSuccessful) return@use ""
+                response.body?.string().orEmpty()
+            }
+
+            // Direct sts inside embed HTML (if present)
+            STS_INLINE_REGEX.find(embedHtml)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return@runCatching it }
+
+            // Otherwise extract player JS URL and read signatureTimestamp from it
+            val jsPath = PLAYER_JS_URL_REGEX.find(embedHtml)?.groupValues?.getOrNull(1) ?: return@runCatching null
+            val jsUrl = if (jsPath.startsWith("http")) jsPath else "https://www.youtube.com$jsPath"
+            val jsRequest = Request.Builder()
+                .url(jsUrl)
+                .header("User-Agent", DESKTOP_USER_AGENT)
+                .build()
+            val jsBody = httpClient.newCall(jsRequest).execute().use { response ->
+                if (!response.isSuccessful) return@use ""
+                response.body?.string().orEmpty()
+            }
+            STS_JS_REGEX.find(jsBody)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to fetch signatureTimestamp: ${err.message}")
+        }.getOrNull()
+
+        if (fetched != null && fetched > 0) {
+            cachedSignatureTimestamp = fetched
+            cachedSignatureTimestampExpiresAtMs = now + STS_CACHE_TTL_MS
+            Log.i(TAG, "Cached signatureTimestamp=$fetched")
+            return fetched
+        }
+
+        return cached
     }
 
     private fun requestPlayerStream(
         profile: ClientProfile,
         videoId: String,
+        signatureTimestamp: Int?,
         matchedTitle: String?,
         matchedArtist: String?,
         fallbackDurationMs: Long
@@ -375,16 +447,36 @@ class YouTubeStreamResolver(
             put("clientVersion", profile.version)
             put("hl", "ru")
             put("gl", "KZ")
+            profile.deviceMake?.let { put("deviceMake", it) }
             profile.deviceModel?.let { put("deviceModel", it) }
             profile.osName?.let { put("osName", it) }
             profile.osVersion?.let { put("osVersion", it) }
+            profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
+        }
+
+        val contextJson = JSONObject().apply {
+            put("client", clientJson)
+            profile.thirdPartyEmbedUrl?.let { embedUrl ->
+                put("thirdParty", JSONObject().put("embedUrl", embedUrl))
+            }
+        }
+
+        val contentPlaybackContext = JSONObject().apply {
+            put("html5Preference", "HTML5_PREF_WANTS")
+            if (signatureTimestamp != null && signatureTimestamp > 0) {
+                put("signatureTimestamp", signatureTimestamp)
+            }
         }
 
         val payload = JSONObject().apply {
-            put("context", JSONObject().put("client", clientJson))
+            put("context", contextJson)
             put("videoId", videoId)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
+            put(
+                "playbackContext",
+                JSONObject().put("contentPlaybackContext", contentPlaybackContext)
+            )
         }
 
         val requestBuilder = Request.Builder()
@@ -395,7 +487,11 @@ class YouTubeStreamResolver(
             .header("X-YouTube-Client-Version", profile.version)
             .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
 
-        if (profile.endpointUrl.contains("music.youtube.com")) {
+        if (profile.thirdPartyEmbedUrl != null) {
+            requestBuilder
+                .header("Origin", profile.thirdPartyEmbedUrl)
+                .header("Referer", "${profile.thirdPartyEmbedUrl}/")
+        } else if (profile.endpointUrl.contains("music.youtube.com")) {
             requestBuilder
                 .header("Origin", "https://music.youtube.com")
                 .header("Referer", "https://music.youtube.com/")
@@ -403,17 +499,21 @@ class YouTubeStreamResolver(
 
         val raw = httpClient.newCall(requestBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) {
-                throw IllegalStateException("Player ${profile.name} HTTP ${response.code}")
+                throw IllegalStateException("${profile.name}: HTTP ${response.code}")
             }
             response.body?.string().orEmpty()
         }
 
         val root = JSONObject(raw)
-        val status = root.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+        val playability = root.optJSONObject("playabilityStatus")
+        val status = playability?.optString("status").orEmpty()
         if (!status.equals("OK", ignoreCase = true)) {
-            val reason = root.optJSONObject("playabilityStatus")?.optString("reason")
-                ?.takeIf { it.isNotBlank() } ?: status.ifBlank { "UNPLAYABLE" }
-            throw IllegalStateException("${profile.name}: $reason")
+            val reason = playability?.optString("reason")
+                ?.takeIf { it.isNotBlank() }
+                ?: playability?.optJSONArray("messages")?.optString(0)?.takeIf { it.isNotBlank() }
+                ?: status.ifBlank { "UNPLAYABLE" }
+            Log.w(TAG, "${profile.name} playabilityStatus=$status reason=$reason")
+            throw IllegalStateException("${profile.name}: [$status] $reason")
         }
 
         val streamingData = root.optJSONObject("streamingData")
@@ -427,9 +527,20 @@ class YouTubeStreamResolver(
         val resolvedArtist = matchedArtist?.takeIf { it.isNotBlank() }
             ?: videoDetails?.optString("author")?.takeIf { it.isNotBlank() }
 
-        val bestAudio = selectBestAudioFormat(streamingData.optJSONArray("adaptiveFormats"))
-            ?: selectBestAudioFormat(streamingData.optJSONArray("formats"))
-            ?: throw IllegalStateException("${profile.name}: нет прямой ссылки на аудиопоток")
+        val adaptiveFormats = streamingData.optJSONArray("adaptiveFormats")
+        val regularFormats = streamingData.optJSONArray("formats")
+        val bestAudio = selectBestAudioFormat(adaptiveFormats)
+            ?: selectBestAudioFormat(regularFormats)
+
+        if (bestAudio == null) {
+            val cipherCount = countCipherOnlyAudioFormats(adaptiveFormats) + countCipherOnlyAudioFormats(regularFormats)
+            val detail = if (cipherCount > 0) {
+                "только signatureCipher ($cipherCount аудио)"
+            } else {
+                "нет прямой ссылки на аудиопоток"
+            }
+            throw IllegalStateException("${profile.name}: $detail")
+        }
 
         return ResolvedAudioStream(
             url = bestAudio.url,
@@ -441,6 +552,20 @@ class YouTubeStreamResolver(
             clientName = profile.name,
             durationMs = durationMs
         )
+    }
+
+    private fun countCipherOnlyAudioFormats(formats: JSONArray?): Int {
+        if (formats == null) return 0
+        var count = 0
+        for (i in 0 until formats.length()) {
+            val obj = formats.optJSONObject(i) ?: continue
+            val mimeType = obj.optString("mimeType").lowercase(Locale.ROOT)
+            if (!mimeType.startsWith("audio/")) continue
+            val hasDirectUrl = obj.optString("url").let { it.isNotBlank() && it != "null" }
+            val hasCipher = obj.has("signatureCipher") || obj.has("cipher")
+            if (!hasDirectUrl && hasCipher) count++
+        }
+        return count
     }
 
     private data class AudioFormatChoice(
@@ -639,6 +764,7 @@ class YouTubeStreamResolver(
     }
 
     companion object {
+        private const val TAG = "YouTubeStreamResolver"
         private const val YTM_SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
         private const val WEB_REMIX_VERSION = "1.20241118.01.00"
         private const val SONGS_FILTER_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
@@ -647,6 +773,7 @@ class YouTubeStreamResolver(
         private const val MAX_STREAM_CACHE_SIZE = 100
         private const val DEFAULT_CACHE_TTL_MS = 30 * 60 * 1000L
         private const val EXPIRY_SAFETY_MARGIN_MS = 5 * 60 * 1000L
+        private const val STS_CACHE_TTL_MS = 6 * 60 * 60 * 1000L
 
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -654,6 +781,9 @@ class YouTubeStreamResolver(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val DURATION_REGEX = Regex("""\b\d{1,2}:\d{2}(?::\d{2})?\b""")
         private val EXPIRE_PARAM_REGEX = Regex("""[?&]expire=(\d+)""")
+        private val STS_INLINE_REGEX = Regex("\"STS\"\\s*:\\s*(\\d+)")
+        private val PLAYER_JS_URL_REGEX = Regex("\"jsUrl\"\\s*:\\s*\"([^\"]+/base\\.js)\"")
+        private val STS_JS_REGEX = Regex("signatureTimestamp\\s*[:=]\\s*(\\d+)")
         private val BRACKETS_FEAT_REGEX = Regex("""\((?:feat|ft)\.?\s+[^)]*\)""", RegexOption.IGNORE_CASE)
         private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}\s]+""")
         private val WHITESPACE_REGEX = Regex("""\s+""")
@@ -671,24 +801,45 @@ class YouTubeStreamResolver(
 
         private val PLAYER_CLIENTS = listOf(
             ClientProfile(
+                name = "IOS",
+                version = "19.29.1",
+                clientIdHeader = "5",
+                endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X; ru_RU)",
+                deviceMake = "Apple",
+                deviceModel = "iPhone16,2",
+                osName = "iPhone",
+                osVersion = "17.5.1.21F90"
+            ),
+            ClientProfile(
                 name = "ANDROID_VR",
                 version = "1.60.19",
                 clientIdHeader = "28",
                 endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                 userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                deviceMake = "Oculus",
                 deviceModel = "Quest 3",
                 osName = "Android",
-                osVersion = "12L"
+                osVersion = "12L",
+                androidSdkVersion = 32
             ),
             ClientProfile(
-                name = "IOS",
-                version = "19.45.4",
-                clientIdHeader = "5",
+                name = "ANDROID_TESTSUITE",
+                version = "1.9",
+                clientIdHeader = "30",
                 endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-                userAgent = "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X)",
-                deviceModel = "iPhone16,2",
-                osName = "iPhone",
-                osVersion = "18.1.0.22B83"
+                userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 12; ru_RU) gzip",
+                osName = "Android",
+                osVersion = "12",
+                androidSdkVersion = 31
+            ),
+            ClientProfile(
+                name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                version = "2.0",
+                clientIdHeader = "85",
+                endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                thirdPartyEmbedUrl = "https://www.youtube.com"
             ),
             ClientProfile(
                 name = "ANDROID_MUSIC",
@@ -697,14 +848,8 @@ class YouTubeStreamResolver(
                 endpointUrl = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
                 userAgent = "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14) gzip",
                 osName = "Android",
-                osVersion = "14"
-            ),
-            ClientProfile(
-                name = "WEB_REMIX",
-                version = WEB_REMIX_VERSION,
-                clientIdHeader = "67",
-                endpointUrl = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
-                userAgent = DESKTOP_USER_AGENT
+                osVersion = "14",
+                androidSdkVersion = 34
             )
         )
 
