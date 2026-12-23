@@ -46,6 +46,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.anyclaw.unifiedmusic.data.stream.YouTubeStreamResolver
 import com.anyclaw.unifiedmusic.data.yandex.YandexMusicApi
 import com.anyclaw.unifiedmusic.data.yandex.YandexTrack
 import kotlinx.coroutines.Dispatchers
@@ -153,6 +154,7 @@ private fun UnifiedMusicApp() {
     var yandexToken by remember { mutableStateOf(yandexTokenStore.read()?.takeIf { it.isNotBlank() }) }
     val isYandexConnected = yandexToken != null
     val yandexApi = remember(yandexToken) { yandexToken?.let { YandexMusicApi(it) } }
+    val streamResolver = remember { YouTubeStreamResolver() }
     var showYandexAuthDialog by remember { mutableStateOf(false) }
     var showManualTokenDialog by remember { mutableStateOf(false) }
     var manualTokenInput by remember { mutableStateOf("") }
@@ -248,7 +250,7 @@ private fun UnifiedMusicApp() {
     }
 
     fun playYandexTrack(track: YandexTrack) {
-        val api = yandexApi ?: return
+        val api = yandexApi
         val player = controller ?: run {
             Toast.makeText(context, "Проигрыватель ещё подключается", Toast.LENGTH_SHORT).show()
             return
@@ -258,21 +260,21 @@ private fun UnifiedMusicApp() {
         coroutineScope.launch {
             resolvingTrackId = track.id
             try {
-                val resolved = api.resolveStream(track.id)
+                val resolved = streamResolver.resolve(
+                    title = track.title,
+                    artist = track.artist,
+                    expectedDurationMs = track.durationMs
+                )
                 lastStreamDiagnostic = resolved.diagnostic
-                if (resolved.isPreview) {
-                    Toast.makeText(
-                        context,
-                        "Превью 30 сек (${resolved.diagnostic})",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
                 val streamUrl = resolved.url
-                val coverBytes = api.downloadCoverBytes(track.coverUrl)
+                val coverBytes = api?.downloadCoverBytes(track.coverUrl)
 
                 val metadataBuilder = MediaMetadata.Builder()
                     .setTitle(track.title)
                     .setArtist(track.artist)
+                track.coverUrl?.takeIf { it.isNotBlank() }?.let { coverUrl ->
+                    metadataBuilder.setArtworkUri(Uri.parse(coverUrl))
+                }
                 if (coverBytes != null) {
                     metadataBuilder.setArtworkData(coverBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
                 }

@@ -139,6 +139,7 @@ class PlaybackService : MediaSessionService() {
                 put("mediaId", item.mediaId)
                 item.mediaMetadata.title?.toString()?.let { put("title", it) }
                 item.mediaMetadata.artist?.toString()?.let { put("artist", it) }
+                item.mediaMetadata.artworkUri?.toString()?.let { put("artworkUri", it) }
             }
             itemsArray.put(obj)
         }
@@ -169,10 +170,12 @@ class PlaybackService : MediaSessionService() {
                 val mediaId = obj.optString("mediaId", "")
                 val title = obj.optString("title", "").takeIf { it.isNotBlank() }
                 val artist = obj.optString("artist", "").takeIf { it.isNotBlank() }
+                val artworkUri = obj.optString("artworkUri", "").takeIf { it.isNotBlank() }
 
                 val metadataBuilder = MediaMetadata.Builder()
                 if (title != null) metadataBuilder.setTitle(title)
                 if (artist != null) metadataBuilder.setArtist(artist)
+                if (artworkUri != null) metadataBuilder.setArtworkUri(Uri.parse(artworkUri))
 
                 items += MediaItem.Builder()
                     .setUri(Uri.parse(uriString))
