@@ -1,5 +1,6 @@
 package com.anyclaw.unifiedmusic.data.stream
 
+import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -55,7 +56,8 @@ data class ResolvedAudioStream(
 }
 
 class YouTubeStreamResolver(
-    private val httpClient: OkHttpClient = defaultHttpClient()
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    context: Context? = null
 ) {
     private data class SearchCandidate(
         val videoId: String,
@@ -80,6 +82,25 @@ class YouTubeStreamResolver(
 
     private val searchCache = ConcurrentHashMap<String, SearchCandidate>()
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
+    private val preferences = context?.applicationContext
+        ?.getSharedPreferences(INSTANCES_PREFS_NAME, Context.MODE_PRIVATE)
+    private val instancesLock = Any()
+
+    @Volatile
+    private var instancesLoaded = false
+
+    @Volatile
+    private var activeInstances: List<String> = INVIDIOUS_API_INSTANCES
+
+    // Короткий таймаут на скачивание списка инстансов из Gist.
+    private val instancesHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(INSTANCES_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(INSTANCES_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .writeTimeout(INSTANCES_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .callTimeout(INSTANCES_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+    }
 
     // Короткий таймаут на один инстанс, чтобы перебор не затягивал резолв трека.
     private val invidiousHttpClient: OkHttpClient by lazy {
@@ -355,11 +376,97 @@ class YouTubeStreamResolver(
         return best
     }
 
+    private fun getInvidiousInstances(): List<String> {
+        if (instancesLoaded) return activeInstances
+        synchronized(instancesLock) {
+            if (instancesLoaded) return activeInstances
+
+            val downloaded = runCatching { downloadInstancesFromGist() }
+                .onFailure {
+                    Log.w(TAG, "Не удалось загрузить список Invidious из Gist: ${it.message}")
+                }
+                .getOrDefault(emptyList())
+
+            activeInstances = when {
+                downloaded.isNotEmpty() -> {
+                    saveInstancesToCache(downloaded)
+                    Log.i(TAG, "Загружено ${downloaded.size} инстансов Invidious из Gist")
+                    downloaded
+                }
+                else -> {
+                    val cached = loadCachedInstances()
+                    if (cached.isNotEmpty()) {
+                        Log.i(TAG, "Используем сохранённый список Invidious (${cached.size})")
+                        cached
+                    } else {
+                        Log.i(TAG, "Используем резервный список Invidious (${INVIDIOUS_API_INSTANCES.size})")
+                        INVIDIOUS_API_INSTANCES
+                    }
+                }
+            }
+            instancesLoaded = true
+            return activeInstances
+        }
+    }
+
+    private fun downloadInstancesFromGist(): List<String> {
+        val request = Request.Builder()
+            .url(INVIDIOUS_INSTANCES_URL)
+            .header("User-Agent", DESKTOP_USER_AGENT)
+            .header("Accept", "application/json")
+            .build()
+
+        val raw = instancesHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("HTTP ${response.code}")
+            }
+            response.body?.string().orEmpty()
+        }
+        if (raw.isBlank()) {
+            throw IllegalStateException("пустой ответ")
+        }
+
+        val array = JSONObject(raw).optJSONArray("invidious")
+            ?: throw IllegalStateException("нет поля invidious")
+        return normalizeInstances(array)
+    }
+
+    private fun loadCachedInstances(): List<String> {
+        val stored = preferences?.getString(INSTANCES_CACHE_KEY, null) ?: return emptyList()
+        return runCatching { normalizeInstances(JSONArray(stored)) }
+            .onFailure { Log.w(TAG, "Не удалось прочитать кэш инстансов Invidious: ${it.message}") }
+            .getOrDefault(emptyList())
+    }
+
+    private fun saveInstancesToCache(instances: List<String>) {
+        val prefs = preferences ?: return
+        runCatching {
+            prefs.edit()
+                .putString(INSTANCES_CACHE_KEY, JSONArray(instances).toString())
+                .apply()
+        }.onFailure { Log.w(TAG, "Не удалось сохранить кэш инстансов Invidious: ${it.message}") }
+    }
+
+    private fun normalizeInstances(array: JSONArray): List<String> {
+        val result = LinkedHashSet<String>()
+        for (i in 0 until array.length()) {
+            val raw = array.optString(i).trim().trimEnd('/')
+            if (raw.isEmpty()) continue
+            val url = when {
+                raw.startsWith("https://", ignoreCase = true) ||
+                    raw.startsWith("http://", ignoreCase = true) -> raw
+                else -> "https://$raw"
+            }
+            result += url
+        }
+        return result.toList()
+    }
+
     private fun fetchStreamViaInvidious(
         candidate: SearchCandidate,
         errors: MutableList<String>
     ): ResolvedAudioStream? {
-        for (baseUrl in INVIDIOUS_API_INSTANCES) {
+        for (baseUrl in getInvidiousInstances()) {
             val host = baseUrl.removePrefix("https://").substringBefore('/')
             val attempt = runCatching {
                 val request = Request.Builder()
@@ -638,6 +745,11 @@ class YouTubeStreamResolver(
             "speed up", "sped up"
         )
 
+        private const val INVIDIOUS_INSTANCES_URL =
+            "https://gist.githubusercontent.com/2012azamatik/a427c43362ba1e4e592df3adfc4ae188/raw/instances.json"
+        private const val INSTANCES_PREFS_NAME = "invidious_instances_cache"
+        private const val INSTANCES_CACHE_KEY = "invidious_instances"
+        private const val INSTANCES_TIMEOUT_SEC = 3L
         private const val INVIDIOUS_TIMEOUT_SEC = 4L
 
         private val INVIDIOUS_API_INSTANCES = listOf(

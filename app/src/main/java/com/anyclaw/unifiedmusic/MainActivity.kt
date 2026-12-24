@@ -154,7 +154,7 @@ private fun UnifiedMusicApp() {
     var yandexToken by remember { mutableStateOf(yandexTokenStore.read()?.takeIf { it.isNotBlank() }) }
     val isYandexConnected = yandexToken != null
     val yandexApi = remember(yandexToken) { yandexToken?.let { YandexMusicApi(it) } }
-    val streamResolver = remember { YouTubeStreamResolver() }
+    val streamResolver = remember { YouTubeStreamResolver(context = context) }
     var showYandexAuthDialog by remember { mutableStateOf(false) }
     var showManualTokenDialog by remember { mutableStateOf(false) }
     var manualTokenInput by remember { mutableStateOf("") }
