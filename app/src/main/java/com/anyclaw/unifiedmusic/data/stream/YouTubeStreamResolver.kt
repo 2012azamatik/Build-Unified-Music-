@@ -193,15 +193,7 @@ class YouTubeStreamResolver(
     private fun resolveCandidate(candidate: SearchCandidate): ResolvedAudioStream {
         val errors = mutableListOf<String>()
 
-        // 1. Primary: public Invidious API instances (handles BotGuard/captcha server-side)
-        val invidiousStream = fetchStreamViaInvidious(candidate, errors)
-        if (invidiousStream != null) {
-            Log.i(TAG, "Resolved ${candidate.videoId} via Invidious (${invidiousStream.diagnostic})")
-            putStreamCache(candidate.videoId, invidiousStream)
-            return invidiousStream
-        }
-
-        // 2. Fallback: NewPipeExtractor
+        // 1. Primary: NewPipeExtractor v0.27.2 (direct client extraction)
         val npAttempt = runCatching {
             extractWithNewPipe(candidate)
         }
@@ -214,6 +206,14 @@ class YouTubeStreamResolver(
         val npError = npAttempt.exceptionOrNull()?.message ?: "пустой ответ"
         Log.w(TAG, "NewPipeExtractor failed for ${candidate.videoId}: $npError")
         errors += "NewPipe: $npError"
+
+        // 2. Fallback: public Invidious API instances
+        val invidiousStream = fetchStreamViaInvidious(candidate, errors)
+        if (invidiousStream != null) {
+            Log.i(TAG, "Resolved ${candidate.videoId} via Invidious (${invidiousStream.diagnostic})")
+            putStreamCache(candidate.videoId, invidiousStream)
+            return invidiousStream
+        }
 
         throw IllegalStateException(
             errors.joinToString(" | ").ifBlank { "Не удалось получить аудиопоток" }
@@ -469,7 +469,7 @@ class YouTubeStreamResolver(
             url = url
                 .replace("://nadeko.net", "://inv.nadeko.net", ignoreCase = true)
                 .replace("://nerdvpn.de", "://invidious.nerdvpn.de", ignoreCase = true)
-                .replace("://perditum.com", "://https://perditum.com", ignoreCase = true)
+                .replace("://perditum.com", "://perditum.com", ignoreCase = true)
                 .replace("://f5.si", "://invidious.f5.si", ignoreCase = true)
                 .replace("://jing.rocks", "://invidious.jing.rocks", ignoreCase = true)
             if (url.contains("yewtu.be", ignoreCase = true)) continue
@@ -687,7 +687,6 @@ class YouTubeStreamResolver(
             val requestBuilder = Request.Builder()
                 .method(httpMethod, requestBody)
                 .url(url)
-                .header("User-Agent", DESKTOP_USER_AGENT)
                 .header("Cookie", CONSENT_COOKIE)
                 .header("Accept-Language", ACCEPT_LANGUAGE)
 
@@ -711,6 +710,9 @@ class YouTubeStreamResolver(
             }
             if (!cookieMerged) {
                 requestBuilder.header("Cookie", CONSENT_COOKIE)
+            }
+            if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                requestBuilder.header("User-Agent", DESKTOP_USER_AGENT)
             }
 
             client.newCall(requestBuilder.build()).execute().use { response ->
