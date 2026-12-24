@@ -426,7 +426,16 @@ class YouTubeStreamResolver(
             throw IllegalStateException("пустой ответ")
         }
 
-        val array = JSONObject(raw).optJSONArray("invidious")
+        val root = JSONObject(raw)
+        val jsonObj = if (root.has("files")) {
+            val content = root.getJSONObject("files")
+                .getJSONObject("instances.json")
+                .getString("content")
+            JSONObject(content)
+        } else {
+            root
+        }
+        val array = jsonObj.optJSONArray("invidious")
             ?: throw IllegalStateException("нет поля invidious")
         return normalizeInstances(array)
     }
@@ -452,11 +461,18 @@ class YouTubeStreamResolver(
         for (i in 0 until array.length()) {
             val raw = array.optString(i).trim().trimEnd('/')
             if (raw.isEmpty()) continue
-            val url = when {
+            var url = when {
                 raw.startsWith("https://", ignoreCase = true) ||
                     raw.startsWith("http://", ignoreCase = true) -> raw
                 else -> "https://$raw"
             }
+            url = url
+                .replace("://nadeko.net", "://inv.nadeko.net", ignoreCase = true)
+                .replace("://nerdvpn.de", "://invidious.nerdvpn.de", ignoreCase = true)
+                .replace("://perditum.com", "://https://perditum.com", ignoreCase = true)
+                .replace("://f5.si", "://invidious.f5.si", ignoreCase = true)
+                .replace("://jing.rocks", "://invidious.jing.rocks", ignoreCase = true)
+            if (url.contains("yewtu.be", ignoreCase = true)) continue
             result += url
         }
         return result.toList()
@@ -746,7 +762,7 @@ class YouTubeStreamResolver(
         )
 
         private const val INVIDIOUS_INSTANCES_URL =
-            "https://gist.githubusercontent.com/2012azamatik/a427c43362ba1e4e592df3adfc4ae188/raw/instances.json"
+            "https://api.github.com/gists/a427c43362ba1e4e592df3adfc4ae188"
         private const val INSTANCES_PREFS_NAME = "invidious_instances_cache"
         private const val INSTANCES_CACHE_KEY = "invidious_instances"
         private const val INSTANCES_TIMEOUT_SEC = 3L
@@ -755,9 +771,9 @@ class YouTubeStreamResolver(
         private val INVIDIOUS_API_INSTANCES = listOf(
             "https://inv.nadeko.net",
             "https://invidious.nerdvpn.de",
-            "https://yt.artemislena.eu",
-            "https://invidious.privacyredirect.com",
-            "https://yewtu.be"
+            "https://perditum.com",
+            "https://f5.si",
+            "https://jing.rocks"
         )
 
         private val initLock = Any()
