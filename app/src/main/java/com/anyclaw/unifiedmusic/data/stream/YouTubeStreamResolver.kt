@@ -81,6 +81,16 @@ class YouTubeStreamResolver(
     private val searchCache = ConcurrentHashMap<String, SearchCandidate>()
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
 
+    // Короткий таймаут на один инстанс, чтобы перебор не затягивал резолв трека.
+    private val invidiousHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(INVIDIOUS_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(INVIDIOUS_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .writeTimeout(INVIDIOUS_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .callTimeout(INVIDIOUS_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+    }
+
     suspend fun resolve(
         title: String,
         artist: String,
@@ -359,11 +369,14 @@ class YouTubeStreamResolver(
                     .header("Accept-Language", ACCEPT_LANGUAGE)
                     .build()
 
-                val raw = httpClient.newCall(request).execute().use { response ->
+                val raw = invidiousHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IllegalStateException("INVIDIOUS($host): HTTP ${response.code}")
                     }
                     response.body?.string().orEmpty()
+                }
+                if (raw.isBlank()) {
+                    throw IllegalStateException("INVIDIOUS($host): пустой ответ")
                 }
 
                 val root = JSONObject(raw)
@@ -625,9 +638,14 @@ class YouTubeStreamResolver(
             "speed up", "sped up"
         )
 
+        private const val INVIDIOUS_TIMEOUT_SEC = 4L
+
         private val INVIDIOUS_API_INSTANCES = listOf(
-            "https://inv.tux.pizza",
-            "https://invidious.nerdvpn.de"
+            "https://inv.nadeko.net",
+            "https://invidious.nerdvpn.de",
+            "https://yt.artemislena.eu",
+            "https://invidious.privacyredirect.com",
+            "https://yewtu.be"
         )
 
         private val initLock = Any()
