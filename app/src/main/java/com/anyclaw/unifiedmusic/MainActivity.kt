@@ -957,7 +957,6 @@ private fun UnifiedMusicApp() {
                             onClick = { librarySource = "playlists"; selectedPlaylist = null; if (yandexPlaylists.isEmpty()) loadYandexPlaylists() },
                             label = { Text("Плейлисты") }
                         )
-                    }
                     FilterChip(
                         selected = librarySource == "offline",
                         onClick = {
@@ -966,6 +965,7 @@ private fun UnifiedMusicApp() {
                         },
                         label = { Text("Скачанное (${downloadedTracks.size})") }
                     )
+                }
                 }
                 Spacer(Modifier.height(12.dp))
             }

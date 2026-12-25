@@ -69,7 +69,23 @@ class YandexMusicApi(
         }
     }
 
-    suspend fun fetchAccountUid(): Long = fetchAccountStatus().uid
+    private var cachedUid: Long? = null
+
+    suspend fun fetchAccountUid(): Long = withContext(Dispatchers.IO) {
+        cachedUid?.let { return@withContext it }
+        val statusUid = runCatching { fetchAccountStatus().uid }.getOrNull()?.takeIf { it > 0L }
+        if (statusUid != null) {
+            cachedUid = statusUid
+            return@withContext statusUid
+        }
+        val feedResp = get("$BASE_URL/feed")
+        val feedUid = JSONObject(feedResp).optJSONObject("result")?.optLong("uid", 0L) ?: 0L
+        if (feedUid > 0L) {
+            cachedUid = feedUid
+            return@withContext feedUid
+        }
+        throw IllegalStateException("Не удалось получить профиль Яндекс Музыки")
+    }
 
     suspend fun searchTracks(query: String, page: Int = 0): List<YandexTrack> =
         withContext(Dispatchers.IO) {
