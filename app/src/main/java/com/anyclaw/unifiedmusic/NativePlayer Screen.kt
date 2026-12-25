@@ -346,6 +346,7 @@ fun NativePlayerScreen(onBack: () -> Unit) {
         }
     }
 
+    PlayerExtrasOverlay(player = controller)
     val hasTrack = queue.isNotEmpty()
 
     val progress = if (duration > 0L) {
