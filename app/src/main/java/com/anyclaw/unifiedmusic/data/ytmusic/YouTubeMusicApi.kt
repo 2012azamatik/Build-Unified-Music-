@@ -1,0 +1,219 @@
+package com.anyclaw.unifiedmusic.data.ytmusic
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+data class YtMusicTrack(
+    val videoId: String,
+    val title: String,
+    val artist: String,
+    val durationMs: Long,
+    val coverUrl: String?
+)
+
+class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun searchSongs(query: String): List<YtMusicTrack> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return@withContext emptyList()
+        val payload = baseContext().apply {
+            put("query", clean)
+            put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBRAREBA%3D%3D")
+        }
+        val raw = postInnertube("search", payload)
+        extractTracksFromJson(JSONObject(raw))
+    }
+
+    suspend fun fetchExploreTracks(): List<YtMusicTrack> = withContext(Dispatchers.IO) {
+        val payload = baseContext().apply {
+            put("browseId", "FEmusic_explore")
+        }
+        val raw = postInnertube("browse", payload)
+        extractTracksFromJson(JSONObject(raw))
+    }
+
+    suspend fun fetchLikedTracks(): List<YtMusicTrack> = withContext(Dispatchers.IO) {
+        val payload = baseContext().apply {
+            put("browseId", "FEmusic_liked_videos")
+        }
+        val raw = postInnertube("browse", payload)
+        extractTracksFromJson(JSONObject(raw))
+    }
+
+    private fun baseContext(): JSONObject = JSONObject().apply {
+        put("context", JSONObject().apply {
+            put("client", JSONObject().apply {
+                put("clientName", "WEB_REMIX")
+                put("clientVersion", "1.20241127.01.00")
+                put("hl", "ru")
+                put("gl", "KZ")
+            })
+        })
+    }
+
+    private fun postInnertube(endpoint: String, bodyJson: JSONObject): String {
+        val reqBuilder = Request.Builder()
+            .url("https://youtube.com")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+            .header("Origin", "https://youtube.com")
+            .header("Referer", "https://youtube.com")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", "1.20241127.01.00")
+            .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+
+        val cookie = cookieProvider()?.trim().orEmpty()
+        if (cookie.isNotEmpty()) {
+            reqBuilder.header("Cookie", cookie)
+            extractSapisid(cookie)?.let { sapisid ->
+                val ts = System.currentTimeMillis() / 1000L
+                val hash = sha1("$ts $sapisid https://youtube.com")
+                reqBuilder.header("Authorization", "SAPISIDHASH ${ts}_$hash")
+                reqBuilder.header("X-Origin", "https://youtube.com")
+            }
+        }
+
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("YT Music HTTP ${resp.code}")
+            }
+            return resp.body?.string().orEmpty()
+        }
+    }
+
+    private fun extractTracksFromJson(root: JSONObject): List<YtMusicTrack> {
+        val results = mutableListOf<YtMusicTrack>()
+        val seen = mutableSetOf<String>()
+        walkJson(root) { obj ->
+            val renderer = obj.optJSONObject("musicResponsiveListItemRenderer")
+                ?: obj.optJSONObject("musicTwoRowItemRenderer")
+                ?: return@walkJson
+            val track = parseRenderer(renderer) ?: return@walkJson
+            if (seen.add(track.videoId)) {
+                results.add(track)
+            }
+        }
+        return results
+    }
+
+    private fun parseRenderer(renderer: JSONObject): YtMusicTrack? {
+        val videoId = renderer.optJSONObject("playlistItemData")?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: renderer.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: renderer.optJSONObject("overlay")?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                ?.optJSONObject("content")?.optJSONObject("musicPlayButtonRenderer")
+                ?.optJSONObject("playNavigationEndpoint")?.optJSONObject("watchEndpoint")
+                ?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: return null
+
+        val flexColumns = renderer.optJSONArray("flexColumns")
+        var title = ""
+        var artist = ""
+        var durationMs = 0L
+
+        if (flexColumns != null && flexColumns.length() > 0) {
+            title = readRunsText(flexColumns.optJSONObject(0)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                ?.optJSONObject("text"))
+            val secondRuns = flexColumns.optJSONObject(1)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                ?.optJSONObject("text")?.optJSONArray("runs")
+            if (secondRuns != null) {
+                val parts = mutableListOf<String>()
+                for (i in 0 until secondRuns.length()) {
+                    val txt = secondRuns.optJSONObject(i)?.optString("text")?.trim().orEmpty()
+                    if (txt.isEmpty() || txt == "•" || txt == "Песня" || txt == "Song" || txt == "Видео") continue
+                    if (txt.matches(Regex("\\d{1,2}:\\d{2}(:\\d{2})?"))) {
+                        durationMs = parseDurationMs(txt)
+                    } else if (parts.isEmpty()) {
+                        parts.add(txt)
+                    }
+                }
+                artist = parts.joinToString(", ")
+            }
+        } else {
+            title = readRunsText(renderer.optJSONObject("title"))
+            artist = readRunsText(renderer.optJSONObject("subtitle"))
+        }
+
+        if (title.isBlank()) return null
+
+        val thumbs = renderer.optJSONObject("thumbnail")
+            ?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+            ?: renderer.optJSONObject("thumbnailRenderer")
+                ?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")
+                ?.optJSONArray("thumbnails")
+
+        val coverUrl = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
+            ?.takeIf { it.isNotBlank() }
+
+        return YtMusicTrack(
+            videoId = videoId,
+            title = title,
+            artist = artist.ifBlank { "YouTube Music" },
+            durationMs = durationMs,
+            coverUrl = coverUrl
+        )
+    }
+
+    private fun readRunsText(textObj: JSONObject?): String {
+        val runs = textObj?.optJSONArray("runs") ?: return ""
+        return buildString {
+            for (i in 0 until runs.length()) {
+                append(runs.optJSONObject(i)?.optString("text").orEmpty())
+            }
+        }.trim()
+    }
+
+    private fun parseDurationMs(text: String): Long {
+        val parts = text.split(":").mapNotNull { it.toLongOrNull() }
+        return when (parts.size) {
+            2 -> (parts[0] * 60 + parts[1]) * 1000L
+            3 -> (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000L
+            else -> 0L
+        }
+    }
+
+    private fun walkJson(node: Any?, visitor: (JSONObject) -> Unit) {
+        when (node) {
+            is JSONObject -> {
+                visitor(node)
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    walkJson(node.opt(keys.next()), visitor)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    walkJson(node.opt(i), visitor)
+                }
+            }
+        }
+    }
+
+    private fun extractSapisid(cookie: String): String? {
+        return cookie.split(";")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("SAPISID=") || it.startsWith("__Secure-3PAPISID=") }
+            ?.substringAfter("=")
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun sha1(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+}

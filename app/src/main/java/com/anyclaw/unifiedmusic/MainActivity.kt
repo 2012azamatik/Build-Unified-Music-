@@ -52,6 +52,9 @@ import com.anyclaw.unifiedmusic.data.yandex.YandexPlaylist
 import com.anyclaw.unifiedmusic.data.offline.DownloadedTrack
 import com.anyclaw.unifiedmusic.data.offline.TrackDownloader
 import com.anyclaw.unifiedmusic.data.yandex.YandexTrack
+import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeCookieStore
+import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeMusicApi
+import com.anyclaw.unifiedmusic.data.ytmusic.YtMusicTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -179,6 +182,14 @@ private fun UnifiedMusicApp() {
     var selectedPlaylist by remember { mutableStateOf<YandexPlaylist?>(null) }
     var yandexPlaylistTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
     var yandexSearchTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
+    val ytCookieStore = remember { YouTubeCookieStore(context) }
+    var ytCookie by remember { mutableStateOf(ytCookieStore.getCookie()) }
+    var showYtCookieDialog by remember { mutableStateOf(false) }
+    var ytCookieInput by remember { mutableStateOf("") }
+    val ytMusicApi = remember { YouTubeMusicApi { ytCookieStore.getCookie() } }
+    var ytExploreTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
+    var ytSearchTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
+    var ytLikedTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
     var yandexLoading by remember { mutableStateOf(false) }
     var yandexError by remember { mutableStateOf<String?>(null) }
     var resolvingTrackId by remember { mutableStateOf<String?>(null) }
@@ -278,6 +289,72 @@ private fun UnifiedMusicApp() {
                 .onSuccess { yandexPlaylistTracks = it }
                 .onFailure { yandexError = it.message ?: "Ошибка треков плейлиста" }
             yandexLoading = false
+        }
+    }
+
+    fun loadYtExplore() {
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { ytMusicApi.fetchExploreTracks() }
+                .onSuccess { ytExploreTracks = it }
+                .onFailure { yandexError = it.message ?: "Ошибка YT Music" }
+            yandexLoading = false
+        }
+    }
+
+    fun loadYtLiked() {
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { ytMusicApi.fetchLikedTracks() }
+                .onSuccess { ytLikedTracks = it }
+                .onFailure { yandexError = it.message ?: "Ошибка лайков YT Music" }
+            yandexLoading = false
+        }
+    }
+
+    fun searchYtMusic(q: String) {
+        val trimmed = q.trim()
+        if (trimmed.isEmpty()) { ytSearchTracks = emptyList(); return }
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { ytMusicApi.searchSongs(trimmed) }
+                .onSuccess { ytSearchTracks = it }
+                .onFailure { yandexError = it.message ?: "Ошибка поиска YT Music" }
+            yandexLoading = false
+        }
+    }
+
+    fun playYtTrack(yt: YtMusicTrack) {
+        val player = controller ?: return
+        if (resolvingTrackId != null) return
+        coroutineScope.launch {
+            resolvingTrackId = "yt_${yt.videoId}"
+            try {
+                val localFile = TrackDownloader.findAudioFile(context, "yt_${yt.videoId}")
+                val streamUrl = if (localFile != null) {
+                    lastStreamDiagnostic = "offline (${localFile.name})"
+                    Uri.fromFile(localFile).toString()
+                } else {
+                    val resolved = streamResolver.resolveByVideoId(yt.videoId)
+                    lastStreamDiagnostic = resolved.diagnostic
+                    resolved.url
+                }
+                val coverBytes = yandexApi?.downloadCoverBytes(yt.coverUrl)
+                val meta = MediaMetadata.Builder()
+                    .setTitle(yt.title).setArtist(yt.artist)
+                    .apply {
+                        yt.coverUrl?.let { setArtworkUri(Uri.parse(it)) }
+                        if (coverBytes != null) setArtworkData(coverBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    }.build()
+                val mediaId = "ytmusic:${yt.videoId}"
+                val item = MediaItem.Builder().setUri(Uri.parse(streamUrl)).setMediaId(mediaId).setMediaMetadata(meta).build()
+                var existing = -1
+                for (i in 0 until player.mediaItemCount) { if (player.getMediaItemAt(i).mediaId == mediaId) { existing = i; break } }
+                val idx = if (existing >= 0) { player.replaceMediaItem(existing, item); existing } else { player.addMediaItem(item); player.mediaItemCount - 1 }
+                player.seekToDefaultPosition(idx); player.prepare(); player.play()
+            } catch (e: Exception) {
+                Toast.makeText(context, e.message ?: "Ошибка YT Music", Toast.LENGTH_LONG).show()
+            } finally { resolvingTrackId = null }
         }
     }
 
@@ -501,6 +578,13 @@ private fun UnifiedMusicApp() {
         }
     }
 
+    val activeYtTracks: List<YtMusicTrack>? = when {
+        tab == 0 && homeSource == "yt" -> ytExploreTracks
+        tab == 1 && searchSource == "yt" -> ytSearchTracks
+        tab == 2 && librarySource == "yt_likes" && ytCookie != null -> ytLikedTracks
+        else -> null
+    }
+
     val activeYandexTracks: List<YandexTrack>? = when {
         tab == 0 && homeSource == "wave" && isYandexConnected -> yandexWaveTracks
         tab == 0 && homeSource == "likes" && isYandexConnected -> yandexLikedTracks
@@ -512,6 +596,11 @@ private fun UnifiedMusicApp() {
     }
 
     LaunchedEffect(tab, searchSource, query, yandexApi) {
+        if (tab == 1 && searchSource == "yt") {
+            val trimmed = query.trim()
+            if (trimmed.length >= 2) { delay(450); searchYtMusic(trimmed) }
+            return@LaunchedEffect
+        }
         if (tab == 1 && searchSource == "yandex" && yandexApi != null) {
             val trimmed = query.trim()
             if (trimmed.length >= 2) {
@@ -555,6 +644,31 @@ private fun UnifiedMusicApp() {
     if (screen == "player") {
         NativePlayerScreen(onBack = { screen = "main" })
         return
+    }
+
+    if (showYtCookieDialog) {
+        AlertDialog(
+            onDismissRequest = { showYtCookieDialog = false },
+            title = { Text("Cookie YouTube Music") },
+            text = {
+                OutlinedTextField(
+                    value = ytCookieInput,
+                    onValueChange = { ytCookieInput = it },
+                    label = { Text("Вставьте строку Cookie с https://youtube.com") },
+                    maxLines = 5
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (ytCookieInput.isNotBlank()) {
+                        ytCookieStore.saveCookie(ytCookieInput)
+                        ytCookie = ytCookieStore.getCookie()
+                    }
+                    showYtCookieDialog = false
+                }) { Text("Сохранить") }
+            },
+            dismissButton = { TextButton(onClick = { showYtCookieDialog = false }) { Text("Отмена") } }
+        )
     }
 
     if (showYandexAuthDialog) {
@@ -808,6 +922,14 @@ private fun UnifiedMusicApp() {
                             },
                             label = { Text("Яндекс Музыка") }
                         )
+                        FilterChip(
+                            selected = searchSource == "yt",
+                            onClick = {
+                                searchSource = "yt"
+                                if (query.trim().length >= 2) searchYtMusic(query)
+                            },
+                            label = { Text("YT Music") }
+                        )
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -949,10 +1071,22 @@ private fun UnifiedMusicApp() {
                         )
                     }
                     item {
-                        ComingSoonServiceCard(
-                            title = "YouTube Music",
-                            description = "Треки, клипы и личная коллекция",
-                            accentColor = Color(0xFFFF4E45)
+                        Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = Panel) {
+                        Column(modifier = Modifier.padding(18.dp)) {
+                            Text(text = "YouTube Music", color = Color(0xFFFF4E45), fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Text(text = if (ytCookie != null) "Аккаунт подключён (Cookie активны)" else "Поиск и чарты работают без входа", color = if (ytCookie != null) Color(0xFF4ADE80) else TextSecondary, fontSize = 13.sp)
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(onClick = { ytCookieInput = ytCookie.orEmpty(); showYtCookieDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                                Text(if (ytCookie != null) "Обновить Cookie" else "Добавить Cookie (для лайков)", color = Accent)
+                            }
+                            if (ytCookie != null) {
+                                TextButton(onClick = { ytCookieStore.clear(); ytCookie = null; ytLikedTracks = emptyList() }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Удалить Cookie", color = PinkAccent, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
                         )
                     }
                     item {
@@ -1030,6 +1164,32 @@ private fun UnifiedMusicApp() {
                         }
                     }
                 }
+            } else if (activeYtTracks != null) {
+                YandexTrackList(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    tracks = activeYtTracks.map { YandexTrack(id = "yt_${it.videoId}", title = it.title, artist = it.artist, albumId = null, durationMs = it.durationMs, coverUrl = it.coverUrl) },
+                    covers = yandexCovers,
+                    loading = yandexLoading,
+                    error = yandexError,
+                    emptyMessage = if (tab == 1 && query.trim().length < 2) "Введите запрос для YT Music" else "Треки не найдены",
+                    currentMediaId = queue.getOrNull(currentIndex)?.mediaId,
+                    isPlaying = playing,
+                    resolvingTrackId = resolvingTrackId,
+                    onRetry = {
+                        when {
+                            tab == 1 -> searchYtMusic(query)
+                            tab == 2 -> loadYtLiked()
+                            else -> loadYtExplore()
+                        }
+                    },
+                    downloadedIds = downloadedTracks.map { it.id }.toSet(),
+                    downloadingTrackId = downloadingTrackId,
+                    onDownloadClick = { ytAsYa -> downloadYandexTrack(ytAsYa) },
+                    onTrackClick = { ytAsYa ->
+                        val orig = activeYtTracks.firstOrNull { "yt_${it.videoId}" == ytAsYa.id }
+                        if (orig != null) playYtTrack(orig)
+                    }
+                )
             } else if (activeYandexTracks != null) {
                 if (tab == 2 && librarySource == "playlists" && selectedPlaylist != null) {
                     TextButton(onClick = { selectedPlaylist = null }) { Text("← Все плейлисты (${selectedPlaylist?.title.orEmpty()})", color = Accent) }
