@@ -51,6 +51,10 @@ import com.anyclaw.unifiedmusic.data.yandex.YandexMusicApi
 import com.anyclaw.unifiedmusic.data.yandex.YandexPlaylist
 import com.anyclaw.unifiedmusic.data.offline.DownloadedTrack
 import com.anyclaw.unifiedmusic.data.offline.TrackDownloader
+import com.anyclaw.unifiedmusic.data.spotify.SpotifyApi
+import com.anyclaw.unifiedmusic.data.spotify.SpotifyPlaylist
+import com.anyclaw.unifiedmusic.data.spotify.SpotifyTokenStore
+import com.anyclaw.unifiedmusic.data.spotify.SpotifyTrack
 import com.anyclaw.unifiedmusic.data.yandex.YandexTrack
 import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeCookieStore
 import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeMusicApi
@@ -190,6 +194,17 @@ private fun UnifiedMusicApp() {
     var ytExploreTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
     var ytSearchTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
     var ytLikedTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
+    val spStore = remember { SpotifyTokenStore(context) }
+    var spToken by remember { mutableStateOf(spStore.getAccessToken()) }
+    var showSpDialog by remember { mutableStateOf(false) }
+    var spClientIdInput by remember { mutableStateOf(spStore.getClientId()) }
+    var spCodeInput by remember { mutableStateOf("") }
+    val spApi = remember { SpotifyApi(spStore) }
+    var spSavedTracks by remember { mutableStateOf<List<SpotifyTrack>>(emptyList()) }
+    var spSearchTracks by remember { mutableStateOf<List<SpotifyTrack>>(emptyList()) }
+    var spPlaylists by remember { mutableStateOf<List<SpotifyPlaylist>>(emptyList()) }
+    var selectedSpPlaylist by remember { mutableStateOf<SpotifyPlaylist?>(null) }
+    var spPlaylistTracks by remember { mutableStateOf<List<SpotifyTrack>>(emptyList()) }
     var yandexLoading by remember { mutableStateOf(false) }
     var yandexError by remember { mutableStateOf<String?>(null) }
     var resolvingTrackId by remember { mutableStateOf<String?>(null) }
@@ -355,6 +370,49 @@ private fun UnifiedMusicApp() {
             } catch (e: Exception) {
                 Toast.makeText(context, e.message ?: "Ошибка YT Music", Toast.LENGTH_LONG).show()
             } finally { resolvingTrackId = null }
+        }
+    }
+
+    fun loadSpSaved() {
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { spApi.fetchSavedTracks() }
+                .onSuccess { spSavedTracks = it }
+                .onFailure { yandexError = it.message ?: "Ошибка Spotify" }
+            yandexLoading = false
+        }
+    }
+
+    fun loadSpPlaylists() {
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { spApi.fetchUserPlaylists() }
+                .onSuccess { spPlaylists = it }
+                .onFailure { yandexError = it.message ?: "Ошибка плейлистов Spotify" }
+            yandexLoading = false
+        }
+    }
+
+    fun openSpPlaylist(pl: SpotifyPlaylist) {
+        selectedSpPlaylist = pl; spPlaylistTracks = emptyList()
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { spApi.fetchPlaylistTracks(pl.id) }
+                .onSuccess { spPlaylistTracks = it }
+                .onFailure { yandexError = it.message ?: "Ошибка треков плейлиста" }
+            yandexLoading = false
+        }
+    }
+
+    fun searchSpotify(q: String) {
+        val trimmed = q.trim()
+        if (trimmed.isEmpty()) { spSearchTracks = emptyList(); return }
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { spApi.searchTracks(trimmed) }
+                .onSuccess { spSearchTracks = it }
+                .onFailure { yandexError = it.message ?: "Ошибка поиска Spotify" }
+            yandexLoading = false
         }
     }
 
@@ -585,6 +643,13 @@ private fun UnifiedMusicApp() {
         else -> null
     }
 
+    val activeSpTracks: List<SpotifyTrack>? = when {
+        tab == 1 && searchSource == "spotify" && spToken != null -> spSearchTracks
+        tab == 2 && librarySource == "spotify" && spToken != null -> spSavedTracks
+        tab == 2 && librarySource == "sp_playlists" && selectedSpPlaylist != null && spToken != null -> spPlaylistTracks
+        else -> null
+    }
+
     val activeYandexTracks: List<YandexTrack>? = when {
         tab == 0 && homeSource == "wave" && isYandexConnected -> yandexWaveTracks
         tab == 0 && homeSource == "likes" && isYandexConnected -> yandexLikedTracks
@@ -595,7 +660,34 @@ private fun UnifiedMusicApp() {
         else -> null
     }
 
+    var lyricsTrackDialog by remember { mutableStateOf<YandexTrack?>(null) }
+
+    LaunchedEffect(Unit) {
+        val dataUri = (context as? android.app.Activity)?.intent?.data
+        if (dataUri != null && dataUri.scheme == "unifiedmusic" && dataUri.host == "spotify-callback") {
+            runCatching { spApi.exchangeCodeOrRedirect(dataUri.toString()) }
+                .onSuccess {
+                    spToken = spStore.getAccessToken()
+                    Toast.makeText(context, "Spotify подключён!", Toast.LENGTH_SHORT).show()
+                }
+        }
+        if (homeSource == "queue") {
+            if (isYandexConnected) {
+                homeSource = "wave"
+                if (yandexWaveTracks.isEmpty()) loadYandexWave()
+            } else {
+                homeSource = "yt"
+                if (ytExploreTracks.isEmpty()) loadYtExplore()
+            }
+        }
+    }
+
     LaunchedEffect(tab, searchSource, query, yandexApi) {
+        if (tab == 1 && searchSource == "spotify" && spToken != null) {
+            val trimmed = query.trim()
+            if (trimmed.length >= 2) { delay(450); searchSpotify(trimmed) }
+            return@LaunchedEffect
+        }
         if (tab == 1 && searchSource == "yt") {
             val trimmed = query.trim()
             if (trimmed.length >= 2) { delay(450); searchYtMusic(trimmed) }
@@ -644,6 +736,53 @@ private fun UnifiedMusicApp() {
     if (screen == "player") {
         NativePlayerScreen(onBack = { screen = "main" })
         return
+    }
+
+    if (lyricsTrackDialog != null) {
+        val lt = lyricsTrackDialog!!
+        var lText by remember(lt.id) { mutableStateOf<String?>(null) }
+        LaunchedEffect(lt.id) { lText = LyricsRepository.fetchLyrics(lt.title, lt.artist, context) }
+        AlertDialog(
+            onDismissRequest = { lyricsTrackDialog = null },
+            title = { Text("${lt.title} — ${lt.artist}", maxLines = 2) },
+            text = {
+                if (lText == null) Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }
+                else Column(Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState())) { Text(lText.orEmpty(), fontSize = 14.sp, lineHeight = 20.sp) }
+            },
+            confirmButton = { TextButton(onClick = { lyricsTrackDialog = null }) { Text("Закрыть") } }
+        )
+    }
+
+    if (showSpDialog) {
+        AlertDialog(
+            onDismissRequest = { showSpDialog = false },
+            title = { Text("Вход в Spotify") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = spClientIdInput, onValueChange = { spClientIdInput = it }, label = { Text("Client ID (Redirect: unifiedmusic://spotify-callback)") }, singleLine = true)
+                    Button(
+                        onClick = {
+                            if (spClientIdInput.isNotBlank()) {
+                                val url = spApi.buildAuthUrl(spClientIdInput)
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("1. Открыть браузер и войти") }
+                    OutlinedTextField(value = spCodeInput, onValueChange = { spCodeInput = it }, label = { Text("2. Вставьте ссылку из браузера или токен") }, maxLines = 3)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    coroutineScope.launch {
+                        runCatching { spApi.exchangeCodeOrRedirect(spCodeInput) }
+                            .onSuccess { spToken = spStore.getAccessToken(); showSpDialog = false; Toast.makeText(context, "Spotify подключён!", Toast.LENGTH_SHORT).show() }
+                            .onFailure { Toast.makeText(context, it.message ?: "Ошибка входа Spotify", Toast.LENGTH_LONG).show() }
+                    }
+                }) { Text("Подключить") }
+            },
+            dismissButton = { TextButton(onClick = { showSpDialog = false }) { Text("Отмена") } }
+        )
     }
 
     if (showYtCookieDialog) {
@@ -820,7 +959,25 @@ private fun UnifiedMusicApp() {
 
                 Spacer(Modifier.height(16.dp))
                 if (isYandexConnected) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (tab == 0) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (isYandexConnected) {
+                            Surface(onClick = { homeSource = "wave"; if (yandexWaveTracks.isEmpty()) loadYandexWave() }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(18.dp), color = if (homeSource == "wave") Color(0xFF4C2B73) else Panel) {
+                                Column(Modifier.padding(14.dp)) {
+                                    Text("Моя волна", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text("Персональный поток", color = TextSecondary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                        Surface(onClick = { homeSource = "yt"; if (ytExploreTracks.isEmpty()) loadYtExplore() }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(18.dp), color = if (homeSource == "yt") Color(0xFF4A2328) else Panel) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text("YT Рекомендации", color = Color(0xFFFF6B63), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text("Новинки и хиты", color = TextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = homeSource == "queue",
                             onClick = { homeSource = "queue" },
@@ -908,6 +1065,11 @@ private fun UnifiedMusicApp() {
                                 if (query.trim().length >= 2) searchYandex(query)
                             },
                             label = { Text("Яндекс Музыка") }
+                        )
+                        FilterChip(
+                            selected = searchSource == "spotify",
+                            onClick = { searchSource = "spotify"; if (query.trim().length >= 2) searchSpotify(query) },
+                            label = { Text("Spotify") }
                         )
                         FilterChip(
                             selected = searchSource == "yt",
@@ -1051,10 +1213,25 @@ private fun UnifiedMusicApp() {
                         }
                     }
                     item {
-                        ComingSoonServiceCard(
-                            title = "Spotify",
-                            description = "Плейлисты, рекомендации и медиатека",
-                            accentColor = Color(0xFF1DB954)
+                        Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = Panel) {
+                        Column(modifier = Modifier.padding(18.dp)) {
+                            Text(text = "Spotify", color = Color(0xFF1DB954), fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Text(text = if (spToken != null) "Аккаунт подключён" else "Вход через Spotify OAuth PKCE", color = if (spToken != null) Color(0xFF4ADE80) else TextSecondary, fontSize = 13.sp)
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = { spCodeInput = ""; showSpDialog = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954), contentColor = Color.Black)
+                            ) { Text(if (spToken != null) "Переподключить" else "Войти в Spotify", fontWeight = FontWeight.Bold) }
+                            if (spToken != null) {
+                                TextButton(onClick = { spStore.clear(); spToken = null; spSavedTracks = emptyList(); spPlaylists = emptyList() }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Выйти", color = PinkAccent, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
                         )
                     }
                     item {
@@ -1067,7 +1244,19 @@ private fun UnifiedMusicApp() {
                             OutlinedButton(onClick = { ytCookieInput = ytCookie.orEmpty(); showYtCookieDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                                 Text(if (ytCookie != null) "Обновить вход YT Music" else "Войти в YouTube Music", color = Accent)
                             }
-                            if (ytCookie != null) {
+                            if (spToken != null) {
+                        FilterChip(
+                            selected = librarySource == "spotify",
+                            onClick = { librarySource = "spotify"; if (spSavedTracks.isEmpty()) loadSpSaved() },
+                            label = { Text("Spotify") }
+                        )
+                        FilterChip(
+                            selected = librarySource == "sp_playlists",
+                            onClick = { librarySource = "sp_playlists"; selectedSpPlaylist = null; if (spPlaylists.isEmpty()) loadSpPlaylists() },
+                            label = { Text("SP Плейлисты") }
+                        )
+                    }
+                    if (ytCookie != null) {
                                 TextButton(onClick = { ytCookieStore.clear(); ytCookie = null; ytLikedTracks = emptyList() }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Удалить Cookie", color = PinkAccent, fontSize = 13.sp)
                                 }
@@ -1150,6 +1339,54 @@ private fun UnifiedMusicApp() {
                         }
                     }
                 }
+            } else if (tab == 2 && librarySource == "sp_playlists" && selectedSpPlaylist == null && spToken != null) {
+                if (yandexLoading) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(spPlaylists.size) { idx ->
+                            val pl = spPlaylists[idx]
+                            Surface(onClick = { openSpPlaylist(pl) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = Panel) {
+                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(pl.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                        Text("Треков: ${pl.trackCount}", color = TextSecondary, fontSize = 13.sp)
+                                    }
+                                    Text("›", color = Color(0xFF1DB954), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (activeSpTracks != null) {
+                if (tab == 2 && librarySource == "sp_playlists" && selectedSpPlaylist != null) {
+                    TextButton(onClick = { selectedSpPlaylist = null }) { Text("← Все плейлисты (${selectedSpPlaylist?.title.orEmpty()})", color = Color(0xFF1DB954)) }
+                }
+                YandexTrackList(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    tracks = activeSpTracks.map { YandexTrack(id = "sp_${it.id}", title = it.title, artist = it.artist, albumId = null, durationMs = it.durationMs, coverUrl = it.coverUrl) },
+                    covers = yandexCovers,
+                    loading = yandexLoading,
+                    error = yandexError,
+                    emptyMessage = if (tab == 1 && query.trim().length < 2) "Введите запрос для Spotify" else "Треки не найдены",
+                    currentMediaId = queue.getOrNull(currentIndex)?.mediaId,
+                    isPlaying = playing,
+                    resolvingTrackId = resolvingTrackId,
+                    onRetry = {
+                        when {
+                            tab == 1 -> searchSpotify(query)
+                            tab == 2 && librarySource == "sp_playlists" -> selectedSpPlaylist?.let { openSpPlaylist(it) }
+                            else -> loadSpSaved()
+                        }
+                    },
+                    downloadedIds = downloadedTracks.map { it.id }.toSet(),
+                    downloadingTrackId = downloadingTrackId,
+                    onLyricsClick = { lyricsTrackDialog = it },
+                    onDownloadClick = { downloadYandexTrack(it) },
+                    onLyricsClick = { lyricsTrackDialog = it },
+                    onDownloadClick = { downloadYandexTrack(it) },
+                    onTrackClick = { playYandexTrack(it) }
+                )
             } else if (activeYtTracks != null) {
                 YandexTrackList(
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -1170,6 +1407,7 @@ private fun UnifiedMusicApp() {
                     },
                     downloadedIds = downloadedTracks.map { it.id }.toSet(),
                     downloadingTrackId = downloadingTrackId,
+                    onLyricsClick = { lyricsTrackDialog = it },
                     onDownloadClick = { ytAsYa -> downloadYandexTrack(ytAsYa) },
                     onTrackClick = { ytAsYa ->
                         val orig = activeYtTracks.firstOrNull { "yt_${it.videoId}" == ytAsYa.id }
@@ -1207,6 +1445,8 @@ private fun UnifiedMusicApp() {
                     },
                     downloadedIds = downloadedTracks.map { it.id }.toSet(),
                     downloadingTrackId = downloadingTrackId,
+                    onDownloadClick = { downloadYandexTrack(it) },
+                    onLyricsClick = { lyricsTrackDialog = it },
                     onDownloadClick = { downloadYandexTrack(it) },
                     onTrackClick = { playYandexTrack(it) }
                 )
@@ -1477,6 +1717,7 @@ private fun YandexTrackList(
     onRetry: () -> Unit,
     downloadedIds: Set<String> = emptySet(),
     downloadingTrackId: String? = null,
+    onLyricsClick: (YandexTrack) -> Unit = {},
     onDownloadClick: (YandexTrack) -> Unit = {},
     onTrackClick: (YandexTrack) -> Unit
 ) {
@@ -1603,7 +1844,10 @@ private fun YandexTrackList(
                                 )
                             }
 
-                            val isDownloaded = track.id in downloadedIds
+                            TextButton(onClick = { onLyricsClick(track) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text("Текст", color = TextSecondary, fontSize = 11.sp)
+                        }
+                        val isDownloaded = track.id in downloadedIds
                         val isDownloading = downloadingTrackId == track.id
                         if (isDownloading) {
                             CircularProgressIndicator(

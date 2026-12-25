@@ -12,6 +12,13 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
+data class SpotifyPlaylist(
+    val id: String,
+    val title: String,
+    val trackCount: Int,
+    val coverUrl: String?
+)
+
 data class SpotifyTrack(
     val id: String,
     val title: String,
@@ -95,6 +102,31 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
     }
 
     suspend fun fetchSavedTracks(): List<SpotifyTrack> = withContext(Dispatchers.IO) {
+        val json = JSONObject(getApi("https://spotify.com"))
+        val items = json.optJSONArray("items") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until items.length()) {
+                parseTrack(items.optJSONObject(i)?.optJSONObject("track"))?.let(::add)
+            }
+        }
+    }
+
+    suspend fun fetchUserPlaylists(): List<SpotifyPlaylist> = withContext(Dispatchers.IO) {
+        val json = JSONObject(getApi("https://spotify.com"))
+        val items = json.optJSONArray("items") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until items.length()) {
+                val obj = items.optJSONObject(i) ?: continue
+                val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                val title = obj.optString("name").takeIf { it.isNotBlank() } ?: continue
+                val count = obj.optJSONObject("tracks")?.optInt("total", 0) ?: 0
+                val cover = obj.optJSONArray("images")?.optJSONObject(0)?.optString("url")
+                add(SpotifyPlaylist(id = id, title = title, trackCount = count, coverUrl = cover))
+            }
+        }
+    }
+
+    suspend fun fetchPlaylistTracks(playlistId: String): List<SpotifyTrack> = withContext(Dispatchers.IO) {
         val json = JSONObject(getApi("https://spotify.com"))
         val items = json.optJSONArray("items") ?: return@withContext emptyList()
         buildList {
