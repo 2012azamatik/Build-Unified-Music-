@@ -668,14 +668,6 @@ private fun UnifiedMusicApp() {
     }
 
     LaunchedEffect(Unit) {
-        val dataUri = (context as? android.app.Activity)?.intent?.data
-        if (dataUri != null && dataUri.scheme == "unifiedmusic" && dataUri.host == "spotify-callback") {
-            runCatching { spApi.exchangeCodeOrRedirect(dataUri.toString()) }
-                .onSuccess {
-                    spToken = spStore.getAccessToken()
-                    Toast.makeText(context, "Spotify подключён!", Toast.LENGTH_SHORT).show()
-                }
-        }
         if (homeSource == "queue") {
             if (isYandexConnected) {
                 homeSource = "wave"
