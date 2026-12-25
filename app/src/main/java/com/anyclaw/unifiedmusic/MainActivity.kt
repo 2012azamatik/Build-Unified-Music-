@@ -1448,7 +1448,6 @@ private fun UnifiedMusicApp() {
                     downloadingTrackId = downloadingTrackId,
                     onDownloadClick = { downloadYandexTrack(it) },
                     onLyricsClick = { lyricsTrackDialog = it },
-                    onDownloadClick = { downloadYandexTrack(it) },
                     onTrackClick = { playYandexTrack(it) }
                 )
             } else {
