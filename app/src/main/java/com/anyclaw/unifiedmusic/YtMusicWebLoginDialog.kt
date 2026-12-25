@@ -20,7 +20,7 @@ fun YtMusicWebLoginDialog(
     onDismiss: () -> Unit,
     onCookieCaptured: (String) -> Unit
 ) {
-    var statusText by remember { mutableStateOf("Войдите в аккаунт ниже") }
+    var statusText by remember { mutableStateOf("Войдите в Google-аккаунт ниже") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     fun tryGrabCookie(): Boolean {
@@ -49,7 +49,7 @@ fun YtMusicWebLoginDialog(
                     TextButton(onClick = onDismiss) { Text("Закрыть") }
                     TextButton(onClick = {
                         if (!tryGrabCookie()) {
-                            statusText = "Открываем YT Music..."
+                            statusText = "Открываем https://youtube.com..."
                             webViewRef?.loadUrl("https://youtube.com")
                         }
                     }) { Text("Сохранить вход") }
@@ -67,7 +67,7 @@ fun YtMusicWebLoginDialog(
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.userAgentString =
-                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+                                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
@@ -78,12 +78,8 @@ fun YtMusicWebLoginDialog(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    if (url != null) {
-                                        if (url.contains("https://youtube.com") || url.contains("youtube.com")) {
-                                            tryGrabCookie()
-                                        } else if (url.startsWith("https://www.google.")) {
-                                            view?.loadUrl("https://youtube.com")
-                                        }
+                                    if (url != null && url.contains("youtube.com")) {
+                                        tryGrabCookie()
                                     }
                                 }
                             }
