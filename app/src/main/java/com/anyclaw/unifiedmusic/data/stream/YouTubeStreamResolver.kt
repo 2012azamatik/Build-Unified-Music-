@@ -207,7 +207,15 @@ class YouTubeStreamResolver(
         Log.w(TAG, "NewPipeExtractor failed for ${candidate.videoId}: $npError")
         errors += "NewPipe: $npError"
 
-        // 2. Fallback: public Invidious API instances
+        // 2. Fallback 1: Piped API instances (handles YouTube PoToken server-side)
+        val pipedStream = fetchStreamViaPiped(candidate, errors)
+        if (pipedStream != null) {
+            Log.i(TAG, "Resolved ${candidate.videoId} via Piped (${pipedStream.diagnostic})")
+            putStreamCache(candidate.videoId, pipedStream)
+            return pipedStream
+        }
+
+        // 3. Fallback 2: public Invidious API instances
         val invidiousStream = fetchStreamViaInvidious(candidate, errors)
         if (invidiousStream != null) {
             Log.i(TAG, "Resolved ${candidate.videoId} via Invidious (${invidiousStream.diagnostic})")
@@ -476,6 +484,70 @@ class YouTubeStreamResolver(
             result += url
         }
         return result.toList()
+    }
+
+
+    private fun fetchStreamViaPiped(
+        candidate: SearchCandidate,
+        errors: MutableList<String>
+    ): ResolvedAudioStream? {
+        for (baseUrl in PIPED_API_INSTANCES) {
+            val host = baseUrl.removePrefix("https://").substringBefore('/')
+            val attempt = runCatching {
+                val request = Request.Builder()
+                    .url("$baseUrl/streams/${candidate.videoId}")
+                    .header("User-Agent", DESKTOP_USER_AGENT)
+                    .header("Accept", "application/json")
+                    .build()
+
+                val raw = invidiousHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("PIPED($host): HTTP ${response.code}")
+                    }
+                    response.body?.string().orEmpty()
+                }
+                if (raw.isBlank()) {
+                    throw IllegalStateException("PIPED($host): пустой ответ")
+                }
+
+                val root = JSONObject(raw)
+                val audioStreams = root.optJSONArray("audioStreams")
+                    ?: throw IllegalStateException("PIPED($host): нет audioStreams")
+
+                var best: AudioFormatChoice? = null
+                for (i in 0 until audioStreams.length()) {
+                    val item = audioStreams.optJSONObject(i) ?: continue
+                    val streamUrl = item.optString("url").takeIf { it.isNotBlank() } ?: continue
+                    val mimeType = item.optString("mimeType", "audio/mp4")
+                    val bitrateBps = item.optInt("bitrate", 0)
+                    val bitrateKbps = if (bitrateBps > 0) bitrateBps / 1000 else 0
+                    val lowerMime = mimeType.lowercase(Locale.ROOT)
+                    var score = bitrateKbps.coerceAtMost(320)
+                    if (lowerMime.contains("opus") || lowerMime.contains("webm")) score += 1000
+                    else if (lowerMime.contains("mp4") || lowerMime.contains("m4a")) score += 900
+                    if (best == null || score > best.score) {
+                        best = AudioFormatChoice(streamUrl, mimeType, bitrateKbps, score)
+                    }
+                }
+                val chosen = best ?: throw IllegalStateException("PIPED($host): нет подходящего аудио")
+                val durationSec = root.optLong("duration", 0L)
+                val durationMs = if (durationSec > 0L) durationSec * 1000L else candidate.durationMs
+                ResolvedAudioStream(
+                    url = chosen.url,
+                    videoId = candidate.videoId,
+                    mimeType = chosen.mimeType,
+                    bitrateKbps = chosen.bitrateKbps,
+                    matchedTitle = candidate.title.takeIf { it.isNotBlank() } ?: root.optString("title").takeIf { it.isNotBlank() },
+                    matchedArtist = candidate.artist.takeIf { it.isNotBlank() } ?: root.optString("uploader").takeIf { it.isNotBlank() },
+                    clientName = "piped:$host",
+                    durationMs = durationMs
+                )
+            }
+            val stream = attempt.getOrNull()
+            if (stream != null) return stream
+            errors += (attempt.exceptionOrNull()?.message ?: "PIPED($host): ошибка")
+        }
+        return null
     }
 
     private fun fetchStreamViaInvidious(
