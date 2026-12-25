@@ -8,6 +8,15 @@ android {
     namespace = "com.anyclaw.unifiedmusic"
     compileSdk = 34
 
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("unified_debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.anyclaw.unifiedmusic"
         minSdk = 26
