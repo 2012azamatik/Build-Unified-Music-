@@ -1,6 +1,7 @@
 package com.anyclaw.unifiedmusic
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -24,8 +25,9 @@ fun SpotifyWebLoginDialog(
     onDismiss: () -> Unit,
     onSessionCaptured: (cookie: String, token: String?) -> Unit
 ) {
-    var statusText by remember { mutableStateOf("Войдите в свой аккаунт Spotify") }
-    var capturedCookie by remember { mutableStateOf("") }
+    val loginUrl = "https://spotify.com"
+    var statusText by remember { mutableStateOf("Загрузка страницы входа Spotify...") }
+    var isLoading by remember { mutableStateOf(true) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     fun grabCookie(): String {
@@ -33,15 +35,13 @@ fun SpotifyWebLoginDialog(
         cm.flush()
         val c1 = cm.getCookie("https://spotify.com").orEmpty()
         val c2 = cm.getCookie("https://spotify.com").orEmpty()
-        val merged = listOf(c1, c2).filter { it.isNotBlank() }.joinToString("; ")
-        if (merged.isNotBlank()) capturedCookie = merged
-        return merged
+        return listOf(c1, c2).filter { it.isNotBlank() }.joinToString("; ")
     }
 
     fun extractTokenFromWebView(view: WebView?) {
         val cookie = grabCookie()
         if (view == null) {
-            if (cookie.isNotBlank()) onSessionCaptured(cookie, null)
+            if (cookie.contains("sp_dc=")) onSessionCaptured(cookie, null)
             return
         }
         val js = """
@@ -70,7 +70,7 @@ fun SpotifyWebLoginDialog(
             if (!cleanToken.isNullOrBlank() || cookie.contains("sp_dc=")) {
                 onSessionCaptured(cookie, cleanToken)
             } else {
-                statusText = "Завершите вход в аккаунт выше"
+                statusText = "Войдите в аккаунт выше и нажмите кнопку"
             }
         }
     }
@@ -87,7 +87,11 @@ fun SpotifyWebLoginDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     TextButton(onClick = onDismiss) { Text("‹ Назад", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
-                    TextButton(onClick = { webViewRef?.loadUrl("https://spotify.com") }) { Text("В плеер", fontSize = 13.sp) }
+                    TextButton(onClick = { webViewRef?.loadUrl(loginUrl) }) { Text("Обновить", fontSize = 13.sp) }
+                }
+
+                if (isLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
                 AndroidView(
@@ -95,23 +99,33 @@ fun SpotifyWebLoginDialog(
                     factory = { ctx ->
                         WebView(ctx).apply {
                             webViewRef = this
+                            setBackgroundColor(android.graphics.Color.WHITE)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
                             settings.userAgentString =
-                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    super.onPageStarted(view, url, favicon)
+                                    isLoading = true
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
+                                    isLoading = false
+                                    statusText = "Войдите в свой аккаунт Spotify"
                                     val c = grabCookie()
                                     if (url != null && url.contains("https://spotify.com") && c.contains("sp_dc=")) {
                                         extractTokenFromWebView(view)
                                     }
                                 }
                             }
-                            loadUrl("https://spotify.com")
+                            loadUrl(loginUrl)
                         }
                     }
                 )
