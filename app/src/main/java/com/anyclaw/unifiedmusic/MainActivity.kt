@@ -315,10 +315,12 @@ private fun UnifiedMusicApp() {
                     lastStreamDiagnostic = "offline (${localFile.name})"
                     Uri.fromFile(localFile).toString()
                 } else {
+                    val isRestartingSame = player.currentMediaItem?.mediaId == "yandex:${track.id}" || player.playerError != null
                     val resolved = streamResolver.resolve(
                         title = track.title,
                         artist = track.artist,
-                        expectedDurationMs = track.durationMs
+                        expectedDurationMs = track.durationMs,
+                        forceRefresh = isRestartingSame
                     )
                     lastStreamDiagnostic = resolved.diagnostic
                     resolved.url

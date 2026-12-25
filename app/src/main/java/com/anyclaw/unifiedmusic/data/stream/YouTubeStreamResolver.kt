@@ -115,7 +115,8 @@ class YouTubeStreamResolver(
     suspend fun resolve(
         title: String,
         artist: String,
-        expectedDurationMs: Long = 0L
+        expectedDurationMs: Long = 0L,
+        forceRefresh: Boolean = false
     ): ResolvedAudioStream = withContext(Dispatchers.IO) {
         ensureNewPipeInitialized(httpClient)
 
@@ -128,7 +129,11 @@ class YouTubeStreamResolver(
         val cacheKey = normalize("$cleanArtist|$cleanTitle")
         val cachedCandidate = searchCache[cacheKey]
         if (cachedCandidate != null) {
-            getCachedStream(cachedCandidate.videoId)?.let { return@withContext it }
+            if (forceRefresh) {
+                streamCache.remove(cachedCandidate.videoId)
+            } else {
+                getCachedStream(cachedCandidate.videoId)?.let { return@withContext it }
+            }
             runCatching {
                 return@withContext resolveCandidate(cachedCandidate)
             }.onFailure {
