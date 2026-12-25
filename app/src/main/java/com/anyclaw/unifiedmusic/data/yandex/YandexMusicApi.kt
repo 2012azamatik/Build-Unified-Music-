@@ -207,7 +207,7 @@ class YandexMusicApi(
             requestMethod = "GET"
             connectTimeout = 15000
             readTimeout = 20000
-            setRequestProperty("Authorization", "OAuth ${tokenProvider().orEmpty()}")
+            setRequestProperty("Authorization", "OAuth ${token}")
             setRequestProperty("X-Yandex-Music-Client", "YandexMusicAndroid/24023621")
             setRequestProperty("Accept", "application/json")
         }
