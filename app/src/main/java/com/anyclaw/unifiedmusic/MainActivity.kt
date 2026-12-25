@@ -665,6 +665,9 @@ private fun UnifiedMusicApp() {
     }
 
     var lyricsTrackDialog by remember { mutableStateOf<YandexTrack?>(null) }
+    var showWelcomeDialog by remember {
+        mutableStateOf(!preferences.getBoolean("welcome_shown", false) && !isYandexConnected && ytCookie == null && spToken == null)
+    }
 
     LaunchedEffect(Unit) {
         val dataUri = (context as? android.app.Activity)?.intent?.data
@@ -740,6 +743,54 @@ private fun UnifiedMusicApp() {
     if (screen == "player") {
         NativePlayerScreen(onBack = { screen = "main" })
         return
+    }
+
+    if (showWelcomeDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                preferences.edit().putBoolean("welcome_shown", true).apply()
+                showWelcomeDialog = false
+            },
+            title = { Text("Добро пожаловать в Muzon", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Выберите сервис для входа или слушайте музыку без регистрации:", fontSize = 14.sp, color = TextSecondary)
+                    Button(
+                        onClick = {
+                            preferences.edit().putBoolean("welcome_shown", true).apply()
+                            showWelcomeDialog = false
+                            showYandexAuthDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD600), contentColor = Color.Black)
+                    ) { Text("Войти в Яндекс Музыку", fontWeight = FontWeight.Bold) }
+                    Button(
+                        onClick = {
+                            preferences.edit().putBoolean("welcome_shown", true).apply()
+                            showWelcomeDialog = false
+                            showYtCookieDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4E45), contentColor = Color.White)
+                    ) { Text("Войти в YouTube Music", fontWeight = FontWeight.Bold) }
+                    Button(
+                        onClick = {
+                            preferences.edit().putBoolean("welcome_shown", true).apply()
+                            showWelcomeDialog = false
+                            showSpDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954), contentColor = Color.Black)
+                    ) { Text("Войти в Spotify", fontWeight = FontWeight.Bold) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    preferences.edit().putBoolean("welcome_shown", true).apply()
+                    showWelcomeDialog = false
+                }) { Text("Продолжить без входа") }
+            }
+        )
     }
 
     if (lyricsTrackDialog != null) {

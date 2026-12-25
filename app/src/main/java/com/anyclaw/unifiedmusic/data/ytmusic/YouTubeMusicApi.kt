@@ -37,11 +37,13 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
     }
 
     suspend fun fetchExploreTracks(): List<YtMusicTrack> = withContext(Dispatchers.IO) {
-        val payload = baseContext().apply {
-            put("browseId", "FEmusic_explore")
-        }
-        val raw = runCatching { postInnertube("browse", payload, true) }.getOrElse { postInnertube("browse", payload, false) }
-        extractTracksFromJson(JSONObject(raw))
+        val fromBrowse = runCatching {
+            val payload = baseContext().apply { put("browseId", "FEmusic_charts") }
+            val raw = postInnertube("browse", payload, false)
+            extractTracksFromJson(JSONObject(raw))
+        }.getOrDefault(emptyList())
+        if (fromBrowse.isNotEmpty()) return@withContext fromBrowse
+        searchSongs("Top Hits Music")
     }
 
     suspend fun fetchLikedTracks(): List<YtMusicTrack> = withContext(Dispatchers.IO) {
