@@ -647,27 +647,14 @@ private fun UnifiedMusicApp() {
     }
 
     if (showYtCookieDialog) {
-        AlertDialog(
-            onDismissRequest = { showYtCookieDialog = false },
-            title = { Text("Cookie YouTube Music") },
-            text = {
-                OutlinedTextField(
-                    value = ytCookieInput,
-                    onValueChange = { ytCookieInput = it },
-                    label = { Text("Вставьте строку Cookie с https://youtube.com") },
-                    maxLines = 5
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (ytCookieInput.isNotBlank()) {
-                        ytCookieStore.saveCookie(ytCookieInput)
-                        ytCookie = ytCookieStore.getCookie()
-                    }
-                    showYtCookieDialog = false
-                }) { Text("Сохранить") }
-            },
-            dismissButton = { TextButton(onClick = { showYtCookieDialog = false }) { Text("Отмена") } }
+        YtMusicWebLoginDialog(
+            onDismiss = { showYtCookieDialog = false },
+            onCookieCaptured = { cookie ->
+                ytCookieStore.saveCookie(cookie)
+                ytCookie = ytCookieStore.getCookie()
+                showYtCookieDialog = false
+                Toast.makeText(context, "YouTube Music подключён!", Toast.LENGTH_SHORT).show()
+            }
         )
     }
 
@@ -1078,7 +1065,7 @@ private fun UnifiedMusicApp() {
                             Text(text = if (ytCookie != null) "Аккаунт подключён (Cookie активны)" else "Поиск и чарты работают без входа", color = if (ytCookie != null) Color(0xFF4ADE80) else TextSecondary, fontSize = 13.sp)
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(onClick = { ytCookieInput = ytCookie.orEmpty(); showYtCookieDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                                Text(if (ytCookie != null) "Обновить Cookie" else "Добавить Cookie (для лайков)", color = Accent)
+                                Text(if (ytCookie != null) "Обновить вход YT Music" else "Войти в YouTube Music", color = Accent)
                             }
                             if (ytCookie != null) {
                                 TextButton(onClick = { ytCookieStore.clear(); ytCookie = null; ytLikedTracks = emptyList() }, modifier = Modifier.fillMaxWidth()) {
