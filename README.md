@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🎵 Unified Music
+# 🎵 Muzon
 
 **Гибридный Android-плеер, объединяющий Яндекс Музыку, YouTube Music и Spotify с единым движком потоков и офлайн-режимом.**
 
