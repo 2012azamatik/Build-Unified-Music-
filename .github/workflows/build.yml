@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   push:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -67,3 +70,17 @@ jobs:
           name: unified-music-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Copy APK for Release
+        if: github.ref == 'refs/heads/main'
+        run: cp app/build/outputs/apk/debug/app-debug.apk UnifiedMusic-latest.apk
+
+      - name: Publish Latest APK Release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Unified Music (Latest Build)
+          body: Автоматическая сборка из ветки main (постоянная подпись, можно обновлять поверх старой версии).
+          files: UnifiedMusic-latest.apk
+          make_latest: true
