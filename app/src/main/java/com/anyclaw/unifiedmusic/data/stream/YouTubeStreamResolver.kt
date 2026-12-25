@@ -842,6 +842,14 @@ class YouTubeStreamResolver(
         private const val INSTANCES_TIMEOUT_SEC = 3L
         private const val INVIDIOUS_TIMEOUT_SEC = 4L
 
+        private val PIPED_API_INSTANCES = listOf(
+            "https://kavin.rocks",
+            "https://adminforge.de",
+            "https://ducks.party",
+            "https://smnz.de",
+            "https://ngn.tf"
+        )
+
         private val INVIDIOUS_API_INSTANCES = listOf(
             "https://inv.nadeko.net",
             "https://invidious.nerdvpn.de",
