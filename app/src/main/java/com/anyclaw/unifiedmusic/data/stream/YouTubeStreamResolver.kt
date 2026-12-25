@@ -517,7 +517,7 @@ class YouTubeStreamResolver(
                 var best: AudioFormatChoice? = null
                 for (i in 0 until audioStreams.length()) {
                     val item = audioStreams.optJSONObject(i) ?: continue
-                    val streamUrl = item.optString("url").takeIf { it.isNotBlank() } ?: continue
+                    val streamUrl = item.optString("proxyUrl").takeIf { it.isNotBlank() } ?: item.optString("url").takeIf { it.isNotBlank() } ?: continue
                     val mimeType = item.optString("mimeType", "audio/mp4")
                     val bitrateBps = item.optInt("bitrate", 0)
                     val bitrateKbps = if (bitrateBps > 0) bitrateBps / 1000 else 0
