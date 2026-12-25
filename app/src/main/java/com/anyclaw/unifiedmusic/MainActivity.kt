@@ -315,6 +315,31 @@ private fun UnifiedMusicApp() {
                 player.seekToDefaultPosition(targetIndex)
                 player.prepare()
                 player.play()
+
+                val activeList = listOf(yandexSearchTracks, yandexLikedTracks, yandexChartTracks)
+                    .firstOrNull { list -> list.any { it.id == track.id } }
+                    .orEmpty()
+                val nextIndex = activeList.indexOfFirst { it.id == track.id } + 1
+                if (nextIndex in activeList.indices) {
+                    val nextTrack = activeList[nextIndex]
+                    coroutineScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            streamResolver.resolve(
+                                title = nextTrack.title,
+                                artist = nextTrack.artist,
+                                expectedDurationMs = nextTrack.durationMs
+                            )
+                        }
+                        if (yandexCovers[nextTrack.id] == null) {
+                            val nextBytes = api?.downloadCoverBytes(nextTrack.coverUrl)
+                            if (nextBytes != null) {
+                                decodeSampledArtwork(nextBytes, 192)?.let { bmp ->
+                                    yandexCovers[nextTrack.id] = bmp
+                                }
+                            }
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 Toast.makeText(
                     context,

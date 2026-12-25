@@ -13,7 +13,12 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import java.io.File
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -56,8 +61,13 @@ class PlaybackService : MediaSessionService() {
                 )
             )
 
+        val cacheDataSourceFactory = CacheDataSource.Factory()
+            .setCache(PlaybackCacheHolder.get(this))
+            .setUpstreamDataSourceFactory(httpDataSourceFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(httpDataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(cacheDataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -212,5 +222,23 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private const val PREFS_NAME = "unified_music_playback"
         private const val KEY_STATE = "saved_queue_state"
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private object PlaybackCacheHolder {
+    @Volatile
+    private var cache: SimpleCache? = null
+
+    fun get(context: Context): SimpleCache {
+        return cache ?: synchronized(this) {
+            cache ?: run {
+                val appContext = context.applicationContext
+                val cacheDir = File(appContext.cacheDir, "media3_audio_cache")
+                val evictor = LeastRecentlyUsedCacheEvictor(400L * 1024L * 1024L)
+                val dbProvider = StandaloneDatabaseProvider(appContext)
+                SimpleCache(cacheDir, evictor, dbProvider).also { cache = it }
+            }
+        }
     }
 }

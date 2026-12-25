@@ -417,6 +417,19 @@ class YouTubeStreamResolver(
         }
     }
 
+    private fun demoteInvidiousInstance(failedUrl: String) {
+        synchronized(instancesLock) {
+            if (activeInstances.size <= 1) return
+            val index = activeInstances.indexOf(failedUrl)
+            if (index >= 0 && index < activeInstances.lastIndex) {
+                val updated = activeInstances.toMutableList()
+                updated.removeAt(index)
+                updated.add(failedUrl)
+                activeInstances = updated
+            }
+        }
+    }
+
     private fun downloadInstancesFromGist(): List<String> {
         val request = Request.Builder()
             .url(INVIDIOUS_INSTANCES_URL)
@@ -605,6 +618,7 @@ class YouTubeStreamResolver(
             }
             val reason = attempt.exceptionOrNull()?.message ?: "INVIDIOUS($host): unknown error"
             Log.w(TAG, "Invidious fallback failed for ${candidate.videoId}: $reason")
+            demoteInvidiousInstance(baseUrl)
             errors += reason
         }
         return null
