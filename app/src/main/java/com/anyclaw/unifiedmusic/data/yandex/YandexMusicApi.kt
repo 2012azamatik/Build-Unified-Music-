@@ -69,8 +69,6 @@ class YandexMusicApi(
         }
     }
 
-    private var cachedUid: Long? = null
-
     suspend fun fetchAccountUid(): Long = withContext(Dispatchers.IO) {
         cachedUid?.let { return@withContext it }
         val statusUid = runCatching { fetchAccountStatus().uid }.getOrNull()?.takeIf { it > 0L }
