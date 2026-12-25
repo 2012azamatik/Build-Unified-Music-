@@ -68,7 +68,7 @@ fun NativePlayerScreen(onBack: () -> Unit) {
 
     var url by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("Выбери музыку") }
-    var artist by remember { mutableStateOf("Unified Music") }
+    var artist by remember { mutableStateOf("Muzon") }
 
     var playing by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
@@ -148,7 +148,7 @@ fun NativePlayerScreen(onBack: () -> Unit) {
             artist = metadata.artist?.toString()
                 ?.takeIf { it.isNotBlank() }
                 ?: if (item == null) {
-                    "Unified Music"
+                    "Muzon"
                 } else {
                     "Неизвестный исполнитель"
                 }
@@ -428,7 +428,7 @@ fun NativePlayerScreen(onBack: () -> Unit) {
                 )
 
                 Text(
-                    "Unified Music",
+                    "Muzon",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
@@ -493,7 +493,7 @@ fun NativePlayerScreen(onBack: () -> Unit) {
                     Spacer(Modifier.height(16.dp))
 
                     Text(
-                        "Unified Music",
+                        "Muzon",
                         color = Color.White,
                         fontSize = 23.sp,
                         fontWeight = FontWeight.Bold

@@ -875,7 +875,7 @@ private fun UnifiedMusicApp() {
             Spacer(Modifier.height(24.dp))
             Text(
                 text = when (tab) {
-                    0 -> "Unified Music"
+                    0 -> "Muzon"
                     1 -> "Поиск"
                     2 -> "Моя музыка"
                     else -> "Настройки"
@@ -1272,7 +1272,7 @@ private fun UnifiedMusicApp() {
                             Column(modifier = Modifier.padding(18.dp)) {
                                 Text(text = "О приложении", color = Accent, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                                 Spacer(Modifier.height(10.dp))
-                                Text(text = "Unified Music", color = TextPrimary, fontSize = 18.sp)
+                                Text(text = "Muzon", color = TextPrimary, fontSize = 18.sp)
                                 Spacer(Modifier.height(6.dp))
                                 Text(text = "Треков в очереди: ${queue.size}", color = TextSecondary)
                                 Text(text = "В избранном: ${favorites.size}", color = TextSecondary)
