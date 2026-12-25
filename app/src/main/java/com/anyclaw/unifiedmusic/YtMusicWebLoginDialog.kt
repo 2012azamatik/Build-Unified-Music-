@@ -20,7 +20,8 @@ fun YtMusicWebLoginDialog(
     onDismiss: () -> Unit,
     onCookieCaptured: (String) -> Unit
 ) {
-    var statusText by remember { mutableStateOf("Войдите в Google-аккаунт ниже") }
+    var statusText by remember { mutableStateOf("Войдите в аккаунт ниже") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     fun tryGrabCookie(): Boolean {
         val cm = CookieManager.getInstance()
@@ -28,7 +29,7 @@ fun YtMusicWebLoginDialog(
         val c1 = cm.getCookie("https://youtube.com").orEmpty()
         val c2 = cm.getCookie("https://youtube.com").orEmpty()
         val merged = listOf(c1, c2).filter { it.isNotBlank() }.joinToString("; ")
-        if (merged.contains("SAPISID=")) {
+        if (merged.contains("SAPISID=") || merged.contains("__Secure-3PAPISID=")) {
             onCookieCaptured(merged)
             return true
         }
@@ -48,7 +49,8 @@ fun YtMusicWebLoginDialog(
                     TextButton(onClick = onDismiss) { Text("Закрыть") }
                     TextButton(onClick = {
                         if (!tryGrabCookie()) {
-                            statusText = "Сначала завершите вход в Google"
+                            statusText = "Открываем YT Music..."
+                            webViewRef?.loadUrl("https://youtube.com")
                         }
                     }) { Text("Сохранить вход") }
                 }
@@ -61,10 +63,11 @@ fun YtMusicWebLoginDialog(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            webViewRef = this
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.userAgentString =
-                                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
@@ -75,8 +78,12 @@ fun YtMusicWebLoginDialog(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    if (url != null && url.contains("https://youtube.com")) {
-                                        tryGrabCookie()
+                                    if (url != null) {
+                                        if (url.contains("https://youtube.com") || url.contains("youtube.com")) {
+                                            tryGrabCookie()
+                                        } else if (url.startsWith("https://www.google.")) {
+                                            view?.loadUrl("https://youtube.com")
+                                        }
                                     }
                                 }
                             }
