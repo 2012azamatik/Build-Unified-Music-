@@ -647,6 +647,7 @@ private fun UnifiedMusicApp() {
 
     val activeSpTracks: List<SpotifyTrack>? = when {
         tab == 1 && searchSource == "spotify" && spToken != null -> spSearchTracks
+        tab == 0 && homeSource == "spotify_home" && spToken != null -> spSavedTracks
         tab == 2 && librarySource == "spotify" && spToken != null -> spSavedTracks
         tab == 2 && librarySource == "sp_playlists" && selectedSpPlaylist != null && spToken != null -> spPlaylistTracks
         else -> null
@@ -801,19 +802,25 @@ private fun UnifiedMusicApp() {
     if (showSpDialog) {
         SpotifyWebLoginDialog(
             onDismiss = { showSpDialog = false },
-            onCookieCaptured = { cookie ->
+            onSessionCaptured = { cookie, directToken ->
                 coroutineScope.launch {
-                    spStore.saveSession(cookie, null)
-                    runCatching { spApi.refreshWebToken() }
-                        .onSuccess {
-                            spToken = spStore.getAccessToken()
-                            showSpDialog = false
-                            Toast.makeText(context, "Spotify подключён!", Toast.LENGTH_SHORT).show()
-                        }
-                        .onFailure {
-                            spStore.clear()
-                            Toast.makeText(context, it.message ?: "Не удалось войти в Spotify", Toast.LENGTH_LONG).show()
-                        }
+                    spStore.saveSession(cookie, directToken)
+                    if (!directToken.isNullOrBlank()) {
+                        spToken = directToken
+                        showSpDialog = false
+                        Toast.makeText(context, "Spotify подключён!", Toast.LENGTH_SHORT).show()
+                    } else {
+                        runCatching { spApi.refreshWebToken() }
+                            .onSuccess {
+                                spToken = spStore.getAccessToken()
+                                showSpDialog = false
+                                Toast.makeText(context, "Spotify подключён!", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure {
+                                spStore.clear()
+                                Toast.makeText(context, it.message ?: "Не удалось войти в Spotify", Toast.LENGTH_LONG).show()
+                            }
+                    }
                 }
             }
         )
@@ -928,119 +935,58 @@ private fun UnifiedMusicApp() {
             Spacer(Modifier.height(20.dp))
 
             if (tab == 0) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(125.dp)
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(Brush.horizontalGradient(listOf(Color(0xFF814BD8), Color(0xFF513597))))
-                        .clickable { screen = "player" }
-                        .padding(20.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(modifier = Modifier.align(Alignment.CenterStart)) {
-                        Text(text = "Мой плеер", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 23.sp)
-                        Spacer(Modifier.height(6.dp))
-                        Text(text = "Добавить музыку", color = Color.White.copy(alpha = 0.85f))
-                    }
-                    Icon(
-                        imageVector = Icons.Default.PlayCircle,
-                        contentDescription = "Открыть плеер",
-                        tint = Color.White,
-                        modifier = Modifier.align(Alignment.CenterEnd).size(58.dp)
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                if (isYandexConnected) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        color = Panel
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = Color(0xFF4ADE80),
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(text = "Яндекс Музыка", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text(text = "Аккаунт подключён", color = Color(0xFF4ADE80), fontSize = 12.sp)
-                            }
-                            TextButton(onClick = { logoutYandex() }) {
-                                Text("Выйти", color = PinkAccent, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                } else {
-                    Button(
-                        onClick = { showYandexAuthDialog = true },
-                        modifier = Modifier.fillMaxWidth().height(54.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD600), contentColor = Color.Black)
-                    ) {
-                        Icon(Icons.Default.MusicNote, contentDescription = null)
-                        Spacer(Modifier.width(10.dp))
-                        Text(text = "Яндекс Музыка", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-                if (isYandexConnected) {
-                    if (tab == 0) {
-                    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (isYandexConnected) {
-                            Surface(onClick = { homeSource = "wave"; if (yandexWaveTracks.isEmpty()) loadYandexWave() }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(18.dp), color = if (homeSource == "wave") Color(0xFF4C2B73) else Panel) {
-                                Column(Modifier.padding(14.dp)) {
-                                    Text("Моя волна", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                    Text("Персональный поток", color = TextSecondary, fontSize = 11.sp)
-                                }
-                            }
-                        }
-                        Surface(onClick = { homeSource = "yt"; if (ytExploreTracks.isEmpty()) loadYtExplore() }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(18.dp), color = if (homeSource == "yt") Color(0xFF4A2328) else Panel) {
-                            Column(Modifier.padding(14.dp)) {
-                                Text("YT Рекомендации", color = Color(0xFFFF6B63), fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text("Новинки и хиты", color = TextSecondary, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = homeSource == "queue",
-                            onClick = { homeSource = "queue" },
-                            label = { Text("Очередь") }
-                        )
-                        FilterChip(
-                            selected = homeSource == "wave",
+                    if (isYandexConnected) {
+                        Surface(
                             onClick = { homeSource = "wave"; if (yandexWaveTracks.isEmpty()) loadYandexWave() },
-                            label = { Text("Моя волна") }
-                        )
-                        FilterChip(
-                            selected = homeSource == "likes",
-                            onClick = {
-                                homeSource = "likes"
-                                if (yandexLikedTracks.isEmpty()) loadYandexLiked()
-                            },
-                            label = { Text("Мне нравится") }
-                        )
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (homeSource == "wave") Color(0xFF4C2B73) else Panel
+                        ) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text("Моя волна", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text("Персональный поток", color = TextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = { homeSource = "yt"; if (ytExploreTracks.isEmpty()) loadYtExplore() },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (homeSource == "yt") Color(0xFF4A2328) else Panel
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text("YT Рекомендации", color = Color(0xFFFF6B63), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("Новинки и хиты", color = TextSecondary, fontSize = 11.sp)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isYandexConnected) {
                         FilterChip(
                             selected = homeSource == "chart",
-                            onClick = {
-                                homeSource = "chart"
-                                if (yandexChartTracks.isEmpty()) loadYandexChart()
-                            },
+                            onClick = { homeSource = "chart"; if (yandexChartTracks.isEmpty()) loadYandexChart() },
                             label = { Text("Чарт") }
                         )
                     }
-                } else {
-                    Text(text = "Очередь воспроизведения", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                    if (spToken != null) {
+                        FilterChip(
+                            selected = homeSource == "spotify_home",
+                            onClick = { homeSource = "spotify_home"; if (spSavedTracks.isEmpty()) loadSpSaved() },
+                            label = { Text("Spotify") }
+                        )
+                    }
+                    FilterChip(
+                        selected = homeSource == "queue",
+                        onClick = { homeSource = "queue" },
+                        label = { Text("Очередь (${queue.size})") }
+                    )
                 }
                 Spacer(Modifier.height(10.dp))
             }

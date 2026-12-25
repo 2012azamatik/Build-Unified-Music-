@@ -8,6 +8,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -28,51 +30,72 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
     suspend fun searchSongs(query: String): List<YtMusicTrack> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isEmpty()) return@withContext emptyList()
-        val payload = baseContext().apply {
-            put("query", clean)
-            // no volatile params
-        }
-        val raw = postInnertube("search", payload)
-        extractTracksFromJson(JSONObject(raw))
+
+        val innertube = runCatching {
+            val payload = baseContext().apply { put("query", clean) }
+            val raw = postInnertube("search", payload, useAuth = false)
+            extractTracksFromJson(JSONObject(raw))
+        }.getOrDefault(emptyList())
+
+        if (innertube.isNotEmpty()) return@withContext innertube
+        searchViaNewPipe(clean)
     }
 
     suspend fun fetchExploreTracks(): List<YtMusicTrack> = withContext(Dispatchers.IO) {
-        val fromBrowse = runCatching {
+        val charts = runCatching {
             val payload = baseContext().apply { put("browseId", "FEmusic_charts") }
-            val raw = postInnertube("browse", payload, false)
+            val raw = postInnertube("browse", payload, useAuth = false)
             extractTracksFromJson(JSONObject(raw))
         }.getOrDefault(emptyList())
-        if (fromBrowse.isNotEmpty()) return@withContext fromBrowse
-        searchSongs("Top Hits Music")
+
+        if (charts.isNotEmpty()) return@withContext charts
+        searchSongs("Топ хиты музыка 2026")
     }
 
     suspend fun fetchLikedTracks(): List<YtMusicTrack> = withContext(Dispatchers.IO) {
-        val payload = baseContext().apply {
-            put("browseId", "FEmusic_liked_videos")
-        }
-        val raw = postInnertube("browse", payload)
+        val payload = baseContext().apply { put("browseId", "FEmusic_liked_videos") }
+        val raw = postInnertube("browse", payload, useAuth = true)
         extractTracksFromJson(JSONObject(raw))
     }
+
+    private fun searchViaNewPipe(query: String): List<YtMusicTrack> = runCatching {
+        val extractor = ServiceList.YouTube.getSearchExtractor("$query audio")
+        extractor.fetchPage()
+        extractor.initialPage.items.filterIsInstance<StreamInfoItem>().take(25).mapNotNull { item ->
+            val vid = item.url?.substringAfter("v=")?.substringBefore("&")
+                ?: item.url?.substringAfterLast("/")?.substringBefore("?")
+                ?: return@mapNotNull null
+            YtMusicTrack(
+                videoId = vid,
+                title = item.name ?: return@mapNotNull null,
+                artist = item.uploaderName ?: "YouTube Music",
+                durationMs = if (item.duration > 0) item.duration * 1000L else 0L,
+                coverUrl = item.thumbnails.lastOrNull()?.url
+            )
+        }
+    }.getOrDefault(emptyList())
 
     private fun baseContext(): JSONObject = JSONObject().apply {
         put("context", JSONObject().apply {
             put("client", JSONObject().apply {
                 put("clientName", "WEB_REMIX")
-                put("clientVersion", "1.20241127.01.00")
+                put("clientVersion", "1.20260301.01.00")
                 put("hl", "ru")
                 put("gl", "KZ")
             })
         })
     }
 
-    private fun postInnertube(endpoint: String, bodyJson: JSONObject, useAuth: Boolean = true): String {
+    private fun postInnertube(endpoint: String, bodyJson: JSONObject, useAuth: Boolean): String {
+        val host = "https://youtube.com"
+        val url = "https://$host/youtubei/v1/$endpoint?prettyPrint=false"
         val reqBuilder = Request.Builder()
-            .url("https://youtube.com")
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
-            .header("Origin", "https://youtube.com")
-            .header("Referer", "https://youtube.com")
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("Origin", "https://$host")
+            .header("Referer", "https://$host/")
             .header("X-YouTube-Client-Name", "67")
-            .header("X-YouTube-Client-Version", "1.20241127.01.00")
+            .header("X-YouTube-Client-Version", "1.20260301.01.00")
             .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
 
         val cookie = if (useAuth) cookieProvider()?.trim().orEmpty() else ""
@@ -80,20 +103,15 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
             reqBuilder.header("Cookie", cookie)
             extractSapisid(cookie)?.let { sapisid ->
                 val ts = System.currentTimeMillis() / 1000L
-                val hash = sha1("$ts $sapisid https://youtube.com")
+                val hash = sha1("$ts $sapisid https://$host")
                 reqBuilder.header("Authorization", "SAPISIDHASH ${ts}_$hash")
-                reqBuilder.header("X-Origin", "https://youtube.com")
+                reqBuilder.header("X-Origin", "https://$host")
                 reqBuilder.header("X-Goog-AuthUser", "0")
             }
         }
 
         client.newCall(reqBuilder.build()).execute().use { resp ->
-            if ((resp.code == 401 || resp.code == 403) && useAuth && endpoint != "browse") {
-                return postInnertube(endpoint, bodyJson, useAuth = false)
-            }
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("YT Music HTTP ${resp.code}")
-            }
+            if (!resp.isSuccessful) throw IllegalStateException("YT Music HTTP ${resp.code}")
             return resp.body?.string().orEmpty()
         }
     }
@@ -106,9 +124,7 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
                 ?: obj.optJSONObject("musicTwoRowItemRenderer")
                 ?: return@walkJson
             val track = parseRenderer(renderer) ?: return@walkJson
-            if (seen.add(track.videoId)) {
-                results.add(track)
-            }
+            if (seen.add(track.videoId)) results.add(track)
         }
         return results
     }
@@ -128,22 +144,15 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
         var durationMs = 0L
 
         if (flexColumns != null && flexColumns.length() > 0) {
-            title = readRunsText(flexColumns.optJSONObject(0)
-                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-                ?.optJSONObject("text"))
-            val secondRuns = flexColumns.optJSONObject(1)
-                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-                ?.optJSONObject("text")?.optJSONArray("runs")
+            title = readRunsText(flexColumns.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text"))
+            val secondRuns = flexColumns.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.optJSONArray("runs")
             if (secondRuns != null) {
                 val parts = mutableListOf<String>()
                 for (i in 0 until secondRuns.length()) {
                     val txt = secondRuns.optJSONObject(i)?.optString("text")?.trim().orEmpty()
                     if (txt.isEmpty() || txt == "•" || txt == "Песня" || txt == "Song" || txt == "Видео") continue
-                    if (txt.matches(Regex("\\d{1,2}:\\d{2}(:\\d{2})?"))) {
-                        durationMs = parseDurationMs(txt)
-                    } else if (parts.isEmpty()) {
-                        parts.add(txt)
-                    }
+                    if (txt.matches(Regex("\\d{1,2}:\\d{2}(:\\d{2})?"))) durationMs = parseDurationMs(txt)
+                    else if (parts.isEmpty()) parts.add(txt)
                 }
                 artist = parts.joinToString(", ")
             }
@@ -153,35 +162,15 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
         }
 
         if (title.isBlank()) return null
+        val thumbs = renderer.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        val coverUrl = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")?.takeIf { it.isNotBlank() }
 
-        val thumbs = renderer.optJSONObject("thumbnail")
-            ?.optJSONObject("musicThumbnailRenderer")
-            ?.optJSONObject("thumbnail")
-            ?.optJSONArray("thumbnails")
-            ?: renderer.optJSONObject("thumbnailRenderer")
-                ?.optJSONObject("musicThumbnailRenderer")
-                ?.optJSONObject("thumbnail")
-                ?.optJSONArray("thumbnails")
-
-        val coverUrl = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
-            ?.takeIf { it.isNotBlank() }
-
-        return YtMusicTrack(
-            videoId = videoId,
-            title = title,
-            artist = artist.ifBlank { "YouTube Music" },
-            durationMs = durationMs,
-            coverUrl = coverUrl
-        )
+        return YtMusicTrack(videoId, title, artist.ifBlank { "YouTube Music" }, durationMs, coverUrl)
     }
 
     private fun readRunsText(textObj: JSONObject?): String {
         val runs = textObj?.optJSONArray("runs") ?: return ""
-        return buildString {
-            for (i in 0 until runs.length()) {
-                append(runs.optJSONObject(i)?.optString("text").orEmpty())
-            }
-        }.trim()
+        return buildString { for (i in 0 until runs.length()) append(runs.optJSONObject(i)?.optString("text").orEmpty()) }.trim()
     }
 
     private fun parseDurationMs(text: String): Long {
@@ -198,28 +187,15 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
             is JSONObject -> {
                 visitor(node)
                 val keys = node.keys()
-                while (keys.hasNext()) {
-                    walkJson(node.opt(keys.next()), visitor)
-                }
+                while (keys.hasNext()) walkJson(node.opt(keys.next()), visitor)
             }
-            is JSONArray -> {
-                for (i in 0 until node.length()) {
-                    walkJson(node.opt(i), visitor)
-                }
-            }
+            is JSONArray -> for (i in 0 until node.length()) walkJson(node.opt(i), visitor)
         }
     }
 
-    private fun extractSapisid(cookie: String): String? {
-        return cookie.split(";")
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("SAPISID=") || it.startsWith("__Secure-3PAPISID=") }
-            ?.substringAfter("=")
-            ?.takeIf { it.isNotBlank() }
-    }
+    private fun extractSapisid(cookie: String): String? =
+        cookie.split(";").map { it.trim() }.firstOrNull { it.startsWith("SAPISID=") || it.startsWith("__Secure-3PAPISID=") }?.substringAfter("=")?.takeIf { it.isNotBlank() }
 
-    private fun sha1(input: String): String {
-        val bytes = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
+    private fun sha1(input: String): String =
+        MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 }

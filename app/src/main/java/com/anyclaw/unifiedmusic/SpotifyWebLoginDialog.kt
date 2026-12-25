@@ -22,12 +22,13 @@ import androidx.compose.ui.window.DialogProperties
 @Composable
 fun SpotifyWebLoginDialog(
     onDismiss: () -> Unit,
-    onCookieCaptured: (String) -> Unit
+    onSessionCaptured: (cookie: String, token: String?) -> Unit
 ) {
+    var statusText by remember { mutableStateOf("Войдите в свой аккаунт Spotify") }
     var capturedCookie by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    fun syncCookies(): String {
+    fun grabCookie(): String {
         val cm = CookieManager.getInstance()
         cm.flush()
         val c1 = cm.getCookie("https://spotify.com").orEmpty()
@@ -35,6 +36,43 @@ fun SpotifyWebLoginDialog(
         val merged = listOf(c1, c2).filter { it.isNotBlank() }.joinToString("; ")
         if (merged.isNotBlank()) capturedCookie = merged
         return merged
+    }
+
+    fun extractTokenFromWebView(view: WebView?) {
+        val cookie = grabCookie()
+        if (view == null) {
+            if (cookie.isNotBlank()) onSessionCaptured(cookie, null)
+            return
+        }
+        val js = """
+            (function() {
+                try {
+                    var el = document.getElementById('session');
+                    if (el && el.textContent) {
+                        var j = JSON.parse(el.textContent);
+                        if (j.accessToken) return j.accessToken;
+                    }
+                } catch(e) {}
+                try {
+                    var xhr = new XMLHttpRequest();
+                    xhr.open('GET', '/get_access_token?reason=transport&productType=web_player', false);
+                    xhr.send(null);
+                    if (xhr.status === 200) {
+                        var r = JSON.parse(xhr.responseText);
+                        if (r.accessToken) return r.accessToken;
+                    }
+                } catch(e) {}
+                return '';
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js) { raw ->
+            val cleanToken = raw?.trim('"')?.takeIf { it.isNotBlank() && it != "null" }
+            if (!cleanToken.isNullOrBlank() || cookie.contains("sp_dc=")) {
+                onSessionCaptured(cookie, cleanToken)
+            } else {
+                statusText = "Завершите вход в аккаунт выше"
+            }
+        }
     }
 
     Dialog(
@@ -48,8 +86,8 @@ fun SpotifyWebLoginDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    TextButton(onClick = onDismiss) { Text("‹ Войти", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
-                    TextButton(onClick = { webViewRef?.loadUrl("https://spotify.com") }) { Text("Открыть плеер", fontSize = 13.sp) }
+                    TextButton(onClick = onDismiss) { Text("‹ Назад", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+                    TextButton(onClick = { webViewRef?.loadUrl("https://spotify.com") }) { Text("В плеер", fontSize = 13.sp) }
                 }
 
                 AndroidView(
@@ -60,16 +98,16 @@ fun SpotifyWebLoginDialog(
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.userAgentString =
-                                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    val c = syncCookies()
+                                    val c = grabCookie()
                                     if (url != null && url.contains("https://spotify.com") && c.contains("sp_dc=")) {
-                                        onCookieCaptured(c)
+                                        extractTokenFromWebView(view)
                                     }
                                 }
                             }
@@ -84,24 +122,13 @@ fun SpotifyWebLoginDialog(
                     tonalElevation = 6.dp
                 ) {
                     Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Сессия Spotify", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = capturedCookie,
-                            onValueChange = { capturedCookie = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Заполнится автоматически после входа...") },
-                            singleLine = true
-                        )
+                        Text(statusText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         Spacer(Modifier.height(10.dp))
                         Button(
-                            onClick = {
-                                val finalCookie = capturedCookie.ifBlank { syncCookies() }
-                                if (finalCookie.isNotBlank()) onCookieCaptured(finalCookie)
-                            },
+                            onClick = { extractTokenFromWebView(webViewRef) },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp)
-                        ) { Text("Подключить", fontWeight = FontWeight.Bold) }
+                        ) { Text("Подключить Spotify", fontWeight = FontWeight.Bold) }
                     }
                 }
             }
