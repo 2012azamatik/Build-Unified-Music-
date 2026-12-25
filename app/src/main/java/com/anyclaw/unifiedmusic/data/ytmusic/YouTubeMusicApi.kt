@@ -30,7 +30,7 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
         if (clean.isEmpty()) return@withContext emptyList()
         val payload = baseContext().apply {
             put("query", clean)
-            put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBRAREBA%3D%3D")
+            // no volatile params
         }
         val raw = postInnertube("search", payload)
         extractTracksFromJson(JSONObject(raw))
