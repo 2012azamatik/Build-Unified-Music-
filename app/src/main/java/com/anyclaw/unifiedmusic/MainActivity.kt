@@ -428,7 +428,7 @@ private fun UnifiedMusicApp() {
     }
 
     fun playDownloadedTrack(dl: DownloadedTrack) {
-        playYandexTrack(YandexTrack(id = dl.id, title = dl.title, artist = dl.artist, durationMs = dl.durationMs, coverUrl = null))
+        playYandexTrack(YandexTrack(id = dl.id, title = dl.title, artist = dl.artist, albumId = null, durationMs = dl.durationMs, coverUrl = null))
     }
 
     fun changeFavorite(id: String) {
@@ -1326,6 +1326,7 @@ private fun YandexTrackList(
     currentMediaId: String?,
     isPlaying: Boolean,
     resolvingTrackId: String?,
+    onRetry: () -> Unit,
     downloadedIds: Set<String> = emptySet(),
     downloadingTrackId: String? = null,
     onDownloadClick: (YandexTrack) -> Unit = {},
