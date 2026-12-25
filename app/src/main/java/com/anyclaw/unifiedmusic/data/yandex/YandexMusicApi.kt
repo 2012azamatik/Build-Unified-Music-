@@ -20,6 +20,14 @@ data class YandexTrack(
     val durationMs: Long
 )
 
+data class YandexPlaylist(
+    val kind: Int,
+    val ownerUid: Long,
+    val title: String,
+    val trackCount: Int,
+    val coverUrl: String?
+)
+
 data class YandexAccountStatus(
     val uid: Long,
     val login: String?,
@@ -138,6 +146,83 @@ class YandexMusicApi(
                 val count = minOf(items.length(), limit)
                 for (i in 0 until count) {
                     val trackObj = items.optJSONObject(i)?.optJSONObject("track") ?: continue
+                    parseTrack(trackObj)?.let(::add)
+                }
+            }
+        }
+
+    suspend fun fetchMyWaveTracks(queueLastTrackId: String? = null): List<YandexTrack> =
+        withContext(Dispatchers.IO) {
+            val queryPart = buildString {
+                append("?settings2=true")
+                if (!queueLastTrackId.isNullOrBlank()) {
+                    append("&queue=")
+                    append(URLEncoder.encode(queueLastTrackId, "UTF-8"))
+                }
+            }
+            val response = get("$BASE_URL/rotor/station/user:onyourwave/tracks$queryPart")
+            val sequence = JSONObject(response)
+                .optJSONObject("result")
+                ?.optJSONArray("sequence")
+                ?: return@withContext emptyList()
+
+            buildList {
+                for (i in 0 until sequence.length()) {
+                    val trackObj = sequence.optJSONObject(i)?.optJSONObject("track") ?: continue
+                    parseTrack(trackObj)?.let(::add)
+                }
+            }
+        }
+
+    suspend fun fetchUserPlaylists(): List<YandexPlaylist> =
+        withContext(Dispatchers.IO) {
+            val uid = fetchAccountUid()
+            val response = get("$BASE_URL/users/$uid/playlists/list")
+            val array = JSONObject(response)
+                .optJSONArray("result")
+                ?: return@withContext emptyList()
+
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val kind = obj.optInt("kind", -1)
+                    if (kind < 0) continue
+                    val title = obj.optString("title").takeIf { it.isNotBlank() } ?: continue
+                    val ownerUid = obj.optJSONObject("owner")?.optLong("uid", uid) ?: uid
+                    val trackCount = obj.optInt("trackCount", 0)
+                    val rawCover = obj.optJSONObject("cover")?.optString("uri")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: obj.optString("ogImage").takeIf { it.isNotBlank() && it != "null" }
+                    val coverUrl = rawCover?.let {
+                        val clean = it.replace("%%", "200x200")
+                        if (clean.startsWith("http")) clean else "https://$clean"
+                    }
+                    add(
+                        YandexPlaylist(
+                            kind = kind,
+                            ownerUid = ownerUid,
+                            title = title,
+                            trackCount = trackCount,
+                            coverUrl = coverUrl
+                        )
+                    )
+                }
+            }
+        }
+
+    suspend fun fetchPlaylistTracks(kind: Int, ownerUid: Long? = null): List<YandexTrack> =
+        withContext(Dispatchers.IO) {
+            val uid = ownerUid ?: fetchAccountUid()
+            val response = get("$BASE_URL/users/$uid/playlists/$kind")
+            val tracksArray = JSONObject(response)
+                .optJSONObject("result")
+                ?.optJSONArray("tracks")
+                ?: return@withContext emptyList()
+
+            buildList {
+                for (i in 0 until tracksArray.length()) {
+                    val itemObj = tracksArray.optJSONObject(i) ?: continue
+                    val trackObj = itemObj.optJSONObject("track") ?: itemObj
                     parseTrack(trackObj)?.let(::add)
                 }
             }

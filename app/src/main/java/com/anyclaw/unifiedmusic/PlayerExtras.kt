@@ -1,6 +1,9 @@
 package com.anyclaw.unifiedmusic
 
+import android.content.Context
 import android.media.audiofx.Equalizer
+import androidx.compose.ui.platform.LocalContext
+import java.io.File
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,7 +40,15 @@ object LyricsRepository {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    suspend fun fetchLyrics(title: String, artist: String): String = withContext(Dispatchers.IO) {
+    suspend fun fetchLyrics(title: String, artist: String, context: Context? = null): String = withContext(Dispatchers.IO) {
+        val cacheFile = context?.let { ctx ->
+            val dir = File(ctx.filesDir, "lyrics_cache").apply { mkdirs() }
+            val safe = "${artist.trim()}_${title.trim()}".lowercase().replace(Regex("[^a-zа-я0-9]+"), "_").take(80)
+            File(dir, "$safe.txt")
+        }
+        if (cacheFile != null && cacheFile.exists() && cacheFile.length() > 0) {
+            return@withContext cacheFile.readText(Charsets.UTF_8)
+        }
         val cleanTitle = title.trim()
         val cleanArtist = artist.trim()
         if (cleanTitle.isEmpty()) return@withContext "Нет названия трека."
@@ -50,7 +61,7 @@ object LyricsRepository {
 
         queryUrl(exactUrl)?.let {
             runCatching { extractText(JSONObject(it)) }.getOrNull()
-        }?.let { if (it.isNotBlank()) return@withContext it }
+        }?.let { if (it.isNotBlank()) { cacheFile?.writeText(it, Charsets.UTF_8); return@withContext it } }
 
         val q = if (cleanArtist.isNotEmpty()) "$cleanArtist $cleanTitle" else cleanTitle
         val searchUrl = Uri.Builder().scheme("https").authority("lrclib.net")
@@ -61,7 +72,7 @@ object LyricsRepository {
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return@withContext "Текст не найден."
         for (i in 0 until arr.length()) {
             val text = arr.optJSONObject(i)?.let { extractText(it) }
-            if (!text.isNullOrBlank()) return@withContext text
+            if (!text.isNullOrBlank()) { cacheFile?.writeText(text, Charsets.UTF_8); return@withContext text }
         }
         "Текст песни не найден."
     }
@@ -133,7 +144,8 @@ fun PlayerExtrasOverlay(player: Player?) {
         val title = meta?.title?.toString().orEmpty()
         val artist = meta?.artist?.toString().orEmpty()
         var text by remember(title, artist) { mutableStateOf<String?>(null) }
-        LaunchedEffect(title, artist) { text = LyricsRepository.fetchLyrics(title, artist) }
+        val ctx = LocalContext.current
+        LaunchedEffect(title, artist) { text = LyricsRepository.fetchLyrics(title, artist, ctx) }
         AlertDialog(
             onDismissRequest = { showLyrics = false },
             title = { Text(title.ifBlank { "Текст песни" }, maxLines = 2) },

@@ -7,6 +7,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -362,14 +364,30 @@ fun NativePlayerScreen(onBack: () -> Unit) {
         inactiveTrackColor = Color(0xFF494057)
     )
 
+    val targetTopColor = remember(artwork) { extractDominantBgColor(artwork) }
+    val animatedTopColor by animateColorAsState(
+        targetValue = targetTopColor,
+        animationSpec = tween(durationMillis = 600),
+        label = "playerBgTop"
+    )
+    val animatedMidColor by animateColorAsState(
+        targetValue = targetTopColor.copy(
+            red = targetTopColor.red * 0.45f,
+            green = targetTopColor.green * 0.45f,
+            blue = targetTopColor.blue * 0.45f
+        ),
+        animationSpec = tween(durationMillis = 600),
+        label = "playerBgMid"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        Color(0xFF302044),
-                        Color(0xFF171322),
+                        animatedTopColor,
+                        animatedMidColor,
                         Color(0xFF0D0C13)
                     )
                 )
@@ -850,4 +868,35 @@ private fun playerTime(milliseconds: Long): String {
     } else {
         java.lang.String.format(java.util.Locale.ROOT, "%02d:%02d", minutes, seconds)
     }
+}
+
+private fun extractDominantBgColor(bytes: ByteArray?): Color {
+    val defaultColor = Color(0xFF302044)
+    if (bytes == null || bytes.isEmpty()) return defaultColor
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inSampleSize = 16 }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return defaultColor
+        var bestScore = -1f
+        var bestColor = defaultColor
+        val hsv = FloatArray(3)
+        for (y in 0 until bmp.height) {
+            for (x in 0 until bmp.width) {
+                val pixel = bmp.getPixel(x, y)
+                android.graphics.Color.colorToHSV(pixel, hsv)
+                val sat = hsv[1]
+                val valBr = hsv[2]
+                if (valBr in 0.15f..0.90f) {
+                    val score = sat * 2f + (1f - kotlin.math.abs(valBr - 0.5f))
+                    if (score > bestScore) {
+                        bestScore = score
+                        hsv[2] = (valBr * 0.42f).coerceIn(0.14f, 0.34f)
+                        hsv[1] = (sat * 0.85f).coerceIn(0.25f, 0.85f)
+                        bestColor = Color(android.graphics.Color.HSVToColor(hsv))
+                    }
+                }
+            }
+        }
+        bmp.recycle()
+        bestColor
+    }.getOrDefault(defaultColor)
 }

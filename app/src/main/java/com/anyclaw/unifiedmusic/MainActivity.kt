@@ -48,6 +48,9 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.anyclaw.unifiedmusic.data.stream.YouTubeStreamResolver
 import com.anyclaw.unifiedmusic.data.yandex.YandexMusicApi
+import com.anyclaw.unifiedmusic.data.yandex.YandexPlaylist
+import com.anyclaw.unifiedmusic.data.offline.DownloadedTrack
+import com.anyclaw.unifiedmusic.data.offline.TrackDownloader
 import com.anyclaw.unifiedmusic.data.yandex.YandexTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -171,10 +174,16 @@ private fun UnifiedMusicApp() {
 
     var yandexLikedTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
     var yandexChartTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
+    var yandexWaveTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
+    var yandexPlaylists by remember { mutableStateOf<List<YandexPlaylist>>(emptyList()) }
+    var selectedPlaylist by remember { mutableStateOf<YandexPlaylist?>(null) }
+    var yandexPlaylistTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
     var yandexSearchTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
     var yandexLoading by remember { mutableStateOf(false) }
     var yandexError by remember { mutableStateOf<String?>(null) }
     var resolvingTrackId by remember { mutableStateOf<String?>(null) }
+    var downloadingTrackId by remember { mutableStateOf<String?>(null) }
+    var downloadedTracks by remember { mutableStateOf<List<DownloadedTrack>>(TrackDownloader.getDownloadedTracks(context)) }
     val yandexCovers = remember { mutableStateMapOf<String, ImageBitmap>() }
     val loadedYandexCoverIds = remember { mutableStateMapOf<String, Boolean>() }
 
@@ -202,6 +211,10 @@ private fun UnifiedMusicApp() {
         librarySource = if (onlyFavorites) "favorites" else "all"
         yandexLikedTracks = emptyList()
         yandexChartTracks = emptyList()
+        yandexWaveTracks = emptyList()
+        yandexPlaylists = emptyList()
+        selectedPlaylist = null
+        yandexPlaylistTracks = emptyList()
         yandexSearchTracks = emptyList()
         yandexError = null
         Toast.makeText(context, "Вы вышли из Яндекс ID", Toast.LENGTH_SHORT).show()
@@ -227,6 +240,43 @@ private fun UnifiedMusicApp() {
             runCatching { api.fetchChartTracks() }
                 .onSuccess { yandexChartTracks = it }
                 .onFailure { yandexError = it.message ?: "Не удалось загрузить чарт" }
+            yandexLoading = false
+        }
+    }
+
+    fun loadYandexWave(append: Boolean = false) {
+        val api = yandexApi ?: return
+        coroutineScope.launch {
+            if (!append) { yandexLoading = true; yandexError = null }
+            val lastId = if (append) yandexWaveTracks.lastOrNull()?.id else null
+            runCatching { api.fetchMyWaveTracks(lastId) }
+                .onSuccess { fresh ->
+                    yandexWaveTracks = if (append) (yandexWaveTracks + fresh).distinctBy { it.id } else fresh
+                }
+                .onFailure { if (!append) yandexError = it.message ?: "Ошибка Моей волны" }
+            if (!append) yandexLoading = false
+        }
+    }
+
+    fun loadYandexPlaylists() {
+        val api = yandexApi ?: return
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { api.fetchUserPlaylists() }
+                .onSuccess { yandexPlaylists = it }
+                .onFailure { yandexError = it.message ?: "Ошибка плейлистов" }
+            yandexLoading = false
+        }
+    }
+
+    fun openYandexPlaylist(playlist: YandexPlaylist) {
+        val api = yandexApi ?: return
+        selectedPlaylist = playlist; yandexPlaylistTracks = emptyList()
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { api.fetchPlaylistTracks(playlist.kind, playlist.ownerUid) }
+                .onSuccess { yandexPlaylistTracks = it }
+                .onFailure { yandexError = it.message ?: "Ошибка треков плейлиста" }
             yandexLoading = false
         }
     }
@@ -260,13 +310,19 @@ private fun UnifiedMusicApp() {
         coroutineScope.launch {
             resolvingTrackId = track.id
             try {
-                val resolved = streamResolver.resolve(
-                    title = track.title,
-                    artist = track.artist,
-                    expectedDurationMs = track.durationMs
-                )
-                lastStreamDiagnostic = resolved.diagnostic
-                val streamUrl = resolved.url
+                val localFile = TrackDownloader.findAudioFile(context, track.id)
+                val streamUrl = if (localFile != null) {
+                    lastStreamDiagnostic = "offline (${localFile.name})"
+                    Uri.fromFile(localFile).toString()
+                } else {
+                    val resolved = streamResolver.resolve(
+                        title = track.title,
+                        artist = track.artist,
+                        expectedDurationMs = track.durationMs
+                    )
+                    lastStreamDiagnostic = resolved.diagnostic
+                    resolved.url
+                }
                 val coverBytes = api?.downloadCoverBytes(track.coverUrl)
 
                 val metadataBuilder = MediaMetadata.Builder()
@@ -316,7 +372,8 @@ private fun UnifiedMusicApp() {
                 player.prepare()
                 player.play()
 
-                val activeList = listOf(yandexSearchTracks, yandexLikedTracks, yandexChartTracks)
+                if (yandexWaveTracks.any { it.id == track.id } && yandexWaveTracks.indexOfFirst { it.id == track.id } >= yandexWaveTracks.size - 3) loadYandexWave(append = true)
+                val activeList = listOf(yandexWaveTracks, yandexPlaylistTracks, yandexSearchTracks, yandexLikedTracks, yandexChartTracks)
                     .firstOrNull { list -> list.any { it.id == track.id } }
                     .orEmpty()
                 val nextIndex = activeList.indexOfFirst { it.id == track.id } + 1
@@ -350,6 +407,28 @@ private fun UnifiedMusicApp() {
                 resolvingTrackId = null
             }
         }
+    }
+
+    fun downloadYandexTrack(track: YandexTrack) {
+        if (downloadingTrackId != null) return
+        coroutineScope.launch {
+            downloadingTrackId = track.id
+            try {
+                val resolved = streamResolver.resolve(track.title, track.artist, track.durationMs)
+                val coverBytes = yandexApi?.downloadCoverBytes(track.coverUrl)
+                TrackDownloader.downloadTrack(context, track, resolved.url, coverBytes)
+                downloadedTracks = TrackDownloader.getDownloadedTracks(context)
+                Toast.makeText(context, "Скачано: ${track.title}", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, e.message ?: "Ошибка скачивания", Toast.LENGTH_LONG).show()
+            } finally {
+                downloadingTrackId = null
+            }
+        }
+    }
+
+    fun playDownloadedTrack(dl: DownloadedTrack) {
+        playYandexTrack(YandexTrack(id = dl.id, title = dl.title, artist = dl.artist, durationMs = dl.durationMs, coverUrl = null))
     }
 
     fun changeFavorite(id: String) {
@@ -421,10 +500,12 @@ private fun UnifiedMusicApp() {
     }
 
     val activeYandexTracks: List<YandexTrack>? = when {
+        tab == 0 && homeSource == "wave" && isYandexConnected -> yandexWaveTracks
         tab == 0 && homeSource == "likes" && isYandexConnected -> yandexLikedTracks
         tab == 0 && homeSource == "chart" && isYandexConnected -> yandexChartTracks
         tab == 1 && searchSource == "yandex" && isYandexConnected -> yandexSearchTracks
         tab == 2 && librarySource == "yandex" && isYandexConnected -> yandexLikedTracks
+        tab == 2 && librarySource == "playlists" && selectedPlaylist != null && isYandexConnected -> yandexPlaylistTracks
         else -> null
     }
 
@@ -643,6 +724,11 @@ private fun UnifiedMusicApp() {
                             label = { Text("Очередь") }
                         )
                         FilterChip(
+                            selected = homeSource == "wave",
+                            onClick = { homeSource = "wave"; if (yandexWaveTracks.isEmpty()) loadYandexWave() },
+                            label = { Text("Моя волна") }
+                        )
+                        FilterChip(
                             selected = homeSource == "likes",
                             onClick = {
                                 homeSource = "likes"
@@ -755,7 +841,20 @@ private fun UnifiedMusicApp() {
                             },
                             label = { Text("Яндекс") }
                         )
+                        FilterChip(
+                            selected = librarySource == "playlists",
+                            onClick = { librarySource = "playlists"; selectedPlaylist = null; if (yandexPlaylists.isEmpty()) loadYandexPlaylists() },
+                            label = { Text("Плейлисты") }
+                        )
                     }
+                    FilterChip(
+                        selected = librarySource == "offline",
+                        onClick = {
+                            librarySource = "offline"
+                            downloadedTracks = TrackDownloader.getDownloadedTracks(context)
+                        },
+                        label = { Text("Скачанное (${downloadedTracks.size})") }
+                    )
                 }
                 Spacer(Modifier.height(12.dp))
             }
@@ -868,7 +967,71 @@ private fun UnifiedMusicApp() {
                     }
                     item { Spacer(Modifier.height(16.dp)) }
                 }
+            } else if (tab == 2 && librarySource == "offline") {
+                if (downloadedTracks.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text("Нет скачанных треков. Нажмите ↓ рядом с песней.", color = TextSecondary, fontSize = 14.sp)
+                    }
+                } else {
+                    val totalMb = downloadedTracks.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
+                    Text(
+                        text = String.format("Music/UnifiedMusic • %.1f МБ", totalMb),
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(downloadedTracks, key = { it.id }) { dl ->
+                            Surface(
+                                onClick = { playDownloadedTrack(dl) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = Panel
+                            ) {
+                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(dl.title, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${dl.artist} • %.1f МБ".format(dl.sizeBytes / (1024.0 * 1024.0)), color = TextSecondary, fontSize = 12.sp, maxLines = 1)
+                                    }
+                                    TextButton(onClick = {
+                                        TrackDownloader.deleteTrack(context, dl)
+                                        downloadedTracks = TrackDownloader.getDownloadedTracks(context)
+                                    }) {
+                                        Text("Удалить", color = PinkAccent, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (tab == 2 && librarySource == "playlists" && selectedPlaylist == null && isYandexConnected) {
+                if (yandexLoading) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }
+                } else if (yandexError != null) {
+                    Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text(yandexError ?: "Ошибка", color = PinkAccent)
+                        Button(onClick = { loadYandexPlaylists() }) { Text("Повторить") }
+                    }
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(yandexPlaylists.size) { idx ->
+                            val pl = yandexPlaylists[idx]
+                            Surface(onClick = { openYandexPlaylist(pl) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = Panel) {
+                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(pl.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                        Text("Треков: ${pl.trackCount}", color = TextSecondary, fontSize = 13.sp)
+                                    }
+                                    Text("›", color = Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
             } else if (activeYandexTracks != null) {
+                if (tab == 2 && librarySource == "playlists" && selectedPlaylist != null) {
+                    TextButton(onClick = { selectedPlaylist = null }) { Text("← Все плейлисты (${selectedPlaylist?.title.orEmpty()})", color = Accent) }
+                }
                 val emptyMessage = when {
                     tab == 1 && query.trim().length < 2 -> "Введите название трека или исполнителя"
                     tab == 1 -> "В Яндекс Музыке ничего не найдено"
@@ -888,10 +1051,15 @@ private fun UnifiedMusicApp() {
                     onRetry = {
                         when {
                             tab == 1 -> searchYandex(query)
+                            tab == 0 && homeSource == "wave" -> loadYandexWave()
                             tab == 0 && homeSource == "chart" -> loadYandexChart()
+                            tab == 2 && librarySource == "playlists" && selectedPlaylist != null -> selectedPlaylist?.let { openYandexPlaylist(it) }
                             else -> loadYandexLiked()
                         }
                     },
+                    downloadedIds = downloadedTracks.map { it.id }.toSet(),
+                    downloadingTrackId = downloadingTrackId,
+                    onDownloadClick = { downloadYandexTrack(it) },
                     onTrackClick = { playYandexTrack(it) }
                 )
             } else {
@@ -1158,7 +1326,9 @@ private fun YandexTrackList(
     currentMediaId: String?,
     isPlaying: Boolean,
     resolvingTrackId: String?,
-    onRetry: () -> Unit,
+    downloadedIds: Set<String> = emptySet(),
+    downloadingTrackId: String? = null,
+    onDownloadClick: (YandexTrack) -> Unit = {},
     onTrackClick: (YandexTrack) -> Unit
 ) {
     when {
@@ -1284,7 +1454,29 @@ private fun YandexTrackList(
                                 )
                             }
 
-                            if (resolving) {
+                            val isDownloaded = track.id in downloadedIds
+                        val isDownloading = downloadingTrackId == track.id
+                        if (isDownloading) {
+                            CircularProgressIndicator(
+                                color = Accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.padding(end = 10.dp).size(20.dp)
+                            )
+                        } else {
+                            TextButton(
+                                onClick = { if (!isDownloaded) onDownloadClick(track) },
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (isDownloaded) "✓" else "↓",
+                                    color = if (isDownloaded) Color(0xFF4ADE80) else Accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp
+                                )
+                            }
+                        }
+
+                        if (resolving) {
                                 CircularProgressIndicator(
                                     color = Accent,
                                     strokeWidth = 2.dp,
