@@ -1087,7 +1087,6 @@ private fun UnifiedMusicApp() {
                             }
                         }
                     }
-                        )
                     }
                     item {
                         Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = Panel) {
