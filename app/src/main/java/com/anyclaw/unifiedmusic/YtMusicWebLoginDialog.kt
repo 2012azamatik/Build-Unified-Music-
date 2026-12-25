@@ -6,10 +6,14 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -20,20 +24,19 @@ fun YtMusicWebLoginDialog(
     onDismiss: () -> Unit,
     onCookieCaptured: (String) -> Unit
 ) {
-    var statusText by remember { mutableStateOf("Войдите в Google-аккаунт ниже") }
+    var capturedCookie by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    fun tryGrabCookie(): Boolean {
+    fun syncCookies(): String {
         val cm = CookieManager.getInstance()
         cm.flush()
         val c1 = cm.getCookie("https://youtube.com").orEmpty()
         val c2 = cm.getCookie("https://youtube.com").orEmpty()
         val merged = listOf(c1, c2).filter { it.isNotBlank() }.joinToString("; ")
-        if (merged.contains("SAPISID=") || merged.contains("__Secure-3PAPISID=")) {
-            onCookieCaptured(merged)
-            return true
+        if (merged.isNotBlank()) {
+            capturedCookie = merged
         }
-        return false
+        return merged
     }
 
     Dialog(
@@ -43,24 +46,26 @@ fun YtMusicWebLoginDialog(
         Surface(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    TextButton(onClick = onDismiss) { Text("Закрыть") }
+                    TextButton(onClick = onDismiss) {
+                        Text("‹ Войти", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    }
                     TextButton(onClick = {
-                        if (!tryGrabCookie()) {
-                            statusText = "Открываем https://youtube.com..."
-                            webViewRef?.loadUrl("https://youtube.com")
-                        }
-                    }) { Text("Сохранить вход") }
+                        webViewRef?.loadUrl("https://youtube.com")
+                    }) {
+                        Text("Перейти в YT Music", fontSize = 13.sp)
+                    }
                 }
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
+
                 AndroidView(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
                     factory = { ctx ->
                         WebView(ctx).apply {
                             webViewRef = this
@@ -78,8 +83,11 @@ fun YtMusicWebLoginDialog(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    if (url != null && url.contains("youtube.com")) {
-                                        tryGrabCookie()
+                                    val c = syncCookies()
+                                    if (url != null && url.contains("https://youtube.com") &&
+                                        (c.contains("SAPISID=") || c.contains("__Secure-3PAPISID="))
+                                    ) {
+                                        onCookieCaptured(c)
                                     }
                                 }
                             }
@@ -87,6 +95,44 @@ fun YtMusicWebLoginDialog(
                         }
                     }
                 )
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    tonalElevation = 6.dp
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Ваш YouTube Cookie",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = capturedCookie,
+                            onValueChange = { capturedCookie = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("Заполнится автоматически после входа...") },
+                            singleLine = true
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                val finalCookie = capturedCookie.ifBlank { syncCookies() }
+                                if (finalCookie.isNotBlank()) {
+                                    onCookieCaptured(finalCookie)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Установить", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         }
     }
