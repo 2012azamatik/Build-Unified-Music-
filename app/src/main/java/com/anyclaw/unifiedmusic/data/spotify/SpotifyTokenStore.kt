@@ -5,23 +5,21 @@ import android.content.Context
 class SpotifyTokenStore(context: Context) {
     private val prefs = context.getSharedPreferences("spotify_auth", Context.MODE_PRIVATE)
 
-    fun getClientId(): String = prefs.getString("client_id", "") ?: ""
-    fun saveClientId(id: String) = prefs.edit().putString("client_id", id.trim()).apply()
-
+    fun getCookie(): String? = prefs.getString("sp_cookie", null)?.takeIf { it.isNotBlank() }
     fun getAccessToken(): String? = prefs.getString("access_token", null)?.takeIf { it.isNotBlank() }
-    fun getRefreshToken(): String? = prefs.getString("refresh_token", null)?.takeIf { it.isNotBlank() }
-    fun getVerifier(): String? = prefs.getString("code_verifier", null)
 
-    fun saveVerifier(v: String) = prefs.edit().putString("code_verifier", v).apply()
-
-    fun saveTokens(access: String, refresh: String?) {
+    fun saveSession(cookie: String, accessToken: String?) {
         prefs.edit().apply {
-            putString("access_token", access.trim())
-            if (!refresh.isNullOrBlank()) putString("refresh_token", refresh.trim())
+            putString("sp_cookie", cookie.trim())
+            if (!accessToken.isNullOrBlank()) putString("access_token", accessToken.trim())
         }.apply()
     }
 
+    fun saveAccessToken(token: String) {
+        prefs.edit().putString("access_token", token.trim()).apply()
+    }
+
     fun clear() {
-        prefs.edit().remove("access_token").remove("refresh_token").remove("code_verifier").apply()
+        prefs.edit().remove("sp_cookie").remove("access_token").apply()
     }
 }

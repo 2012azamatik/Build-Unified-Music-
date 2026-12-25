@@ -201,8 +201,6 @@ private fun UnifiedMusicApp() {
     val spStore = remember { SpotifyTokenStore(context) }
     var spToken by remember { mutableStateOf(spStore.getAccessToken()) }
     var showSpDialog by remember { mutableStateOf(false) }
-    var spClientIdInput by remember { mutableStateOf(spStore.getClientId()) }
-    var spCodeInput by remember { mutableStateOf("") }
     val spApi = remember { SpotifyApi(spStore) }
     var spSavedTracks by remember { mutableStateOf<List<SpotifyTrack>>(emptyList()) }
     var spSearchTracks by remember { mutableStateOf<List<SpotifyTrack>>(emptyList()) }
@@ -809,34 +807,23 @@ private fun UnifiedMusicApp() {
     }
 
     if (showSpDialog) {
-        AlertDialog(
-            onDismissRequest = { showSpDialog = false },
-            title = { Text("Вход в Spotify") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = spClientIdInput, onValueChange = { spClientIdInput = it }, label = { Text("Client ID (Redirect: unifiedmusic://spotify-callback)") }, singleLine = true)
-                    Button(
-                        onClick = {
-                            if (spClientIdInput.isNotBlank()) {
-                                val url = spApi.buildAuthUrl(spClientIdInput)
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("1. Открыть браузер и войти") }
-                    OutlinedTextField(value = spCodeInput, onValueChange = { spCodeInput = it }, label = { Text("2. Вставьте ссылку из браузера или токен") }, maxLines = 3)
+        SpotifyWebLoginDialog(
+            onDismiss = { showSpDialog = false },
+            onCookieCaptured = { cookie ->
+                coroutineScope.launch {
+                    spStore.saveSession(cookie, null)
+                    runCatching { spApi.refreshWebToken() }
+                        .onSuccess {
+                            spToken = spStore.getAccessToken()
+                            showSpDialog = false
+                            Toast.makeText(context, "Spotify подключён!", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure {
+                            spStore.clear()
+                            Toast.makeText(context, it.message ?: "Не удалось войти в Spotify", Toast.LENGTH_LONG).show()
+                        }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    coroutineScope.launch {
-                        runCatching { spApi.exchangeCodeOrRedirect(spCodeInput) }
-                            .onSuccess { spToken = spStore.getAccessToken(); showSpDialog = false; Toast.makeText(context, "Spotify подключён!", Toast.LENGTH_SHORT).show() }
-                            .onFailure { Toast.makeText(context, it.message ?: "Ошибка входа Spotify", Toast.LENGTH_LONG).show() }
-                    }
-                }) { Text("Подключить") }
-            },
-            dismissButton = { TextButton(onClick = { showSpDialog = false }) { Text("Отмена") } }
+            }
         )
     }
 
@@ -1272,10 +1259,10 @@ private fun UnifiedMusicApp() {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Text(text = "Spotify", color = Color(0xFF1DB954), fontWeight = FontWeight.Bold, fontSize = 19.sp)
                             Spacer(Modifier.height(6.dp))
-                            Text(text = if (spToken != null) "Аккаунт подключён" else "Вход через Spotify OAuth PKCE", color = if (spToken != null) Color(0xFF4ADE80) else TextSecondary, fontSize = 13.sp)
+                            Text(text = if (spToken != null) "Аккаунт подключён" else "Обычный вход по логину и паролю", color = if (spToken != null) Color(0xFF4ADE80) else TextSecondary, fontSize = 13.sp)
                             Spacer(Modifier.height(10.dp))
                             Button(
-                                onClick = { spCodeInput = ""; showSpDialog = true },
+                                onClick = { showSpDialog = true },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954), contentColor = Color.Black)
