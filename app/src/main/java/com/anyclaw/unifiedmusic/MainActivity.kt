@@ -1,5 +1,9 @@
 package com.anyclaw.unifiedmusic
 
+import android.content.Intent
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.BitmapFactory
@@ -1232,7 +1236,6 @@ private fun UnifiedMusicApp() {
                             }
                         }
                     }
-                        )
                     }
                     item {
                         Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = Panel) {
@@ -1381,8 +1384,6 @@ private fun UnifiedMusicApp() {
                     },
                     downloadedIds = downloadedTracks.map { it.id }.toSet(),
                     downloadingTrackId = downloadingTrackId,
-                    onLyricsClick = { lyricsTrackDialog = it },
-                    onDownloadClick = { downloadYandexTrack(it) },
                     onLyricsClick = { lyricsTrackDialog = it },
                     onDownloadClick = { downloadYandexTrack(it) },
                     onTrackClick = { playYandexTrack(it) }
