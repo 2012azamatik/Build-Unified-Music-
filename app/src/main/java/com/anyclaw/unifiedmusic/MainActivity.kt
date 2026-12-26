@@ -853,30 +853,7 @@ private fun UnifiedMusicApp() {
     }
 
     if (showSpDialog) {
-        SpotifyWebLoginDialog(
-            onDismiss = { showSpDialog = false },
-            onSessionCaptured = { cookie, directToken ->
-                coroutineScope.launch {
-                    spStore.saveSession(cookie, directToken)
-                    if (!directToken.isNullOrBlank()) {
-                        spToken = directToken
-                        showSpDialog = false
-                        Toast.makeText(context, "Spotify подключён!", Toast.LENGTH_SHORT).show()
-                    } else {
-                        runCatching { spApi.refreshWebToken() }
-                            .onSuccess {
-                                spToken = spStore.getAccessToken()
-                                showSpDialog = false
-                                Toast.makeText(context, "Spotify подключён!", Toast.LENGTH_SHORT).show()
-                            }
-                            .onFailure {
-                                spStore.clear()
-                                Toast.makeText(context, it.message ?: "Не удалось войти в Spotify", Toast.LENGTH_LONG).show()
-                            }
-                    }
-                }
-            }
-        )
+        SpotifyLoginDialog(onDismiss = { showSpDialog = false })
     }
 
     if (showYtCookieDialog) {
