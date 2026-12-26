@@ -1032,85 +1032,39 @@ private fun UnifiedMusicApp() {
                         }
                     )
                 )
-                if (isYandexConnected) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = searchSource == "queue",
-                            onClick = { searchSource = "queue" },
-                            label = { Text("В очереди") }
-                        )
-                        FilterChip(
-                            selected = searchSource == "yandex",
-                            onClick = {
-                                searchSource = "yandex"
-                                if (query.trim().length >= 2) searchYandex(query)
-                            },
-                            label = { Text("Яндекс Музыка") }
-                        )
-                        FilterChip(
-                            selected = searchSource == "spotify",
-                            onClick = { searchSource = "spotify"; if (query.trim().length >= 2) searchSpotify(query) },
-                            label = { Text("Spotify") }
-                        )
-                        FilterChip(
-                            selected = searchSource == "yt",
-                            onClick = {
-                                searchSource = "yt"
-                                if (query.trim().length >= 2) searchYtMusic(query)
-                            },
-                            label = { Text("YT Music") }
-                        )
+                Spacer(Modifier.height(10.dp))
+                val searchPills = buildList {
+                    add(Triple("yt", "YT Music") { searchSource = "yt"; if (query.trim().length >= 2) searchYtMusic(query) })
+                    if (isYandexConnected) {
+                        add(Triple("yandex", "Яндекс") { searchSource = "yandex"; if (query.trim().length >= 2) searchYandex(query) })
                     }
+                    if (spToken != null) {
+                        add(Triple("spotify", "Spotify") { searchSource = "spotify"; if (query.trim().length >= 2) searchSpotify(query) })
+                    }
+                    add(Triple("queue", "В очереди") { searchSource = "queue" })
                 }
+                SourcePillRow(items = searchPills, selectedKey = searchSource)
                 Spacer(Modifier.height(12.dp))
             }
 
             if (tab == 2) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = librarySource == "all",
-                        onClick = {
-                            librarySource = "all"
-                            onlyFavorites = false
-                        },
-                        label = { Text("Все треки") }
-                    )
-                    FilterChip(
-                        selected = librarySource == "favorites",
-                        onClick = {
-                            librarySource = "favorites"
-                            onlyFavorites = true
-                        },
-                        label = { Text("Избранное") },
-                        leadingIcon = {
-                            Icon(Icons.Default.Favorite, contentDescription = null, tint = PinkAccent, modifier = Modifier.size(18.dp))
-                        }
-                    )
+                val libPills = buildList {
+                    add(Triple("all", "Все треки") { librarySource = "all"; onlyFavorites = false })
+                    add(Triple("favorites", "Избранное") { librarySource = "favorites"; onlyFavorites = true })
                     if (isYandexConnected) {
-                        FilterChip(
-                            selected = librarySource == "yandex",
-                            onClick = {
-                                librarySource = "yandex"
-                                if (yandexLikedTracks.isEmpty()) loadYandexLiked()
-                            },
-                            label = { Text("Яндекс") }
-                        )
-                        FilterChip(
-                            selected = librarySource == "playlists",
-                            onClick = { librarySource = "playlists"; selectedPlaylist = null; if (yandexPlaylists.isEmpty()) loadYandexPlaylists() },
-                            label = { Text("Плейлисты") }
-                        )
-                    FilterChip(
-                        selected = librarySource == "offline",
-                        onClick = {
-                            librarySource = "offline"
-                            downloadedTracks = TrackDownloader.getDownloadedTracks(context)
-                        },
-                        label = { Text("Скачанное (${downloadedTracks.size})") }
-                    )
+                        add(Triple("yandex", "Яндекс") { librarySource = "yandex"; if (yandexLikedTracks.isEmpty()) loadYandexLikes() })
+                        add(Triple("playlists", "Плейлисты") { librarySource = "playlists"; selectedPlaylist = null; if (yandexPlaylists.isEmpty()) loadYandexPlaylists() })
+                    }
+                    if (ytCookie != null) {
+                        add(Triple("yt_likes", "YT Лайки") { librarySource = "yt_likes"; if (ytLikedTracks.isEmpty()) loadYtLiked() })
+                    }
+                    if (spToken != null) {
+                        add(Triple("spotify", "Spotify") { librarySource = "spotify"; if (spSavedTracks.isEmpty()) loadSpSaved() })
+                        add(Triple("sp_playlists", "SP Плейлисты") { librarySource = "sp_playlists"; selectedSpPlaylist = null; if (spPlaylists.isEmpty()) loadSpPlaylists() })
+                    }
+                    add(Triple("offline", "Скачанное (${downloadedTracks.size})") { librarySource = "offline"; downloadedTracks = TrackDownloader.listDownloaded(context) })
                 }
-                }
+                SourcePillRow(items = libPills, selectedKey = librarySource)
                 Spacer(Modifier.height(12.dp))
             }
 
@@ -1865,6 +1819,42 @@ private fun YandexTrackList(
                     }
                 }
                 item { Spacer(Modifier.height(12.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourcePillRow(
+    items: List<Triple<String, String, () -> Unit>>,
+    selectedKey: String
+) {
+    androidx.compose.foundation.lazy.LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp)
+    ) {
+        items(items.size) { index ->
+            val (key, label, onSelect) = items[index]
+            val selected = key == selectedKey
+            Surface(
+                onClick = onSelect,
+                shape = RoundedCornerShape(14.dp),
+                color = if (selected) Accent else Panel,
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 1.dp,
+                    color = if (selected) Accent else Color.White.copy(alpha = 0.08f)
+                )
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) Color(0xFF140D22) else TextPrimary,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                )
             }
         }
     }
