@@ -202,6 +202,12 @@ class YandexMusicApi(
         return JSONObject(readResponse(conn)).getJSONObject("result")
     }
 
+    suspend fun fetchSimilar(trackId: String): List<YandexTrack> = withContext(Dispatchers.IO) {
+        val json = JSONObject(getWithClientHeader("$BASE_URL/tracks/$trackId/similar"))
+        val items = json.optJSONObject("result")?.optJSONArray("similarTracks")
+        (0 until (items?.length() ?: 0)).mapNotNull { i -> items?.optJSONObject(i)?.let { parseTrack(it) } }
+    }
+
     private fun getWithClientHeader(urlString: String): String {
         val conn = (java.net.URL(urlString).openConnection() as java.net.HttpURLConnection).apply {
             requestMethod = "GET"

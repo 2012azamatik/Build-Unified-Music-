@@ -183,7 +183,7 @@ private fun UnifiedMusicApp() {
     var query by rememberSaveable { mutableStateOf("") }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
 
-    var homeSource by rememberSaveable { mutableStateOf("queue") }
+    var homeSource by rememberSaveable { mutableStateOf("home") }
     var searchSource by rememberSaveable { mutableStateOf("queue") }
     var librarySource by rememberSaveable { mutableStateOf("all") }
 
@@ -668,6 +668,34 @@ private fun UnifiedMusicApp() {
     }
 
     var lyricsTrackDialog by remember { mutableStateOf<YandexTrack?>(null) }
+    var similarTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
+    val autoNext by rememberUpdatedState<(String) -> Unit> { mediaId ->
+        val id = mediaId.removePrefix("yandex:")
+        val list = listOf(similarTracks, yandexWaveTracks, yandexPlaylistTracks, yandexSearchTracks,
+            yandexLikedTracks, yandexChartTracks).firstOrNull { l -> l.any { it.id == id } }.orEmpty()
+        val next = list.getOrNull(list.indexOfFirst { it.id == id } + 1)
+        val api = yandexApi
+        if (next != null) playYandexTrack(next)
+        else if (api != null && mediaId.startsWith("yandex:")) coroutineScope.launch {
+            runCatching { api.fetchSimilar(id) }.onSuccess { found ->
+                similarTracks = found.filter { t -> queue.none { it.mediaId == "yandex:${t.id}" } }
+                similarTracks.firstOrNull()?.let { playYandexTrack(it) }
+            }.onFailure { Toast.makeText(context, "Не удалось найти похожие", Toast.LENGTH_SHORT).show() }
+        }
+    }
+    DisposableEffect(controller) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                val player = controller ?: return
+                if (state == Player.STATE_ENDED && !player.hasNextMediaItem()) {
+                    player.currentMediaItem?.mediaId?.let { autoNext(it) }
+                }
+            }
+        }
+        controller?.addListener(listener)
+        onDispose { controller?.removeListener(listener) }
+    }
+
     val mixStore = remember { UnifiedPlaylistStore(context) }
     var unifiedMixes by remember { mutableStateOf(mixStore.getAll()) }
     var selectedMixId by remember { mutableStateOf<String?>(null) }
@@ -980,10 +1008,6 @@ private fun UnifiedMusicApp() {
                     waveAutoPlay = true
                     loadYandexWave()
                 }
-                if (isYandexConnected) {
-                    WaveHero(waveSetting, onPlay = { startWave() }, onSetting = { waveSetting = it; startWave() })
-                    Spacer(Modifier.height(8.dp))
-                }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -993,12 +1017,36 @@ private fun UnifiedMusicApp() {
                         FilterChip(selected = homeSource == id,
                             onClick = { homeSource = id; load() }, label = { Text(title) })
                     }
-                    if (isYandexConnected) source("chart", "Чарт") { if (yandexChartTracks.isEmpty()) loadYandexChart() }
-                    source("yt", "YouTube") { if (ytExploreTracks.isEmpty()) loadYtExplore() }
+                    source("home", "Главная") {}
+                    if (homeSource == "wave") source("wave", "Волна") {}
                     if (spToken != null) source("spotify_home", "Spotify") { if (spSavedTracks.isEmpty()) loadSpSaved() }
                     source("queue", "Очередь (${queue.size})") {}
                 }
                 Spacer(Modifier.height(10.dp))
+                if (homeSource == "home") {
+                    fun openMix(id: String?) {
+                        unifiedMixes = mixStore.getAll()
+                        selectedMixId = id
+                        librarySource = "mixes"
+                        tab = 2
+                    }
+                    HomeFeed(
+                        modifier = Modifier.weight(1f),
+                        playlists = mixStore.getAll(),
+                        wave = {
+                            if (isYandexConnected) {
+                                WaveHero(waveSetting, onPlay = { startWave() },
+                                    onSetting = { waveSetting = it; startWave() })
+                            }
+                        },
+                        onFavorites = { openMix(favoritesList(mixStore).id) },
+                        onDownloads = { librarySource = "offline"; tab = 2 },
+                        onChart = { homeSource = "chart"; loadYandexChart() },
+                        onYoutube = { homeSource = "yt"; loadYtExplore() },
+                        onPlaylist = { openMix(it) },
+                        onNewPlaylist = { openMix(mixStore.createPlaylist("").id) }
+                    )
+                }
             }
 
             if (tab == 1) {
@@ -1077,7 +1125,8 @@ private fun UnifiedMusicApp() {
                 Spacer(Modifier.height(12.dp))
             }
 
-            if (tab == 3) {
+            if (tab == 0 && homeSource == "home") {
+            } else if (tab == 3) {
                 LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     var tick by remember { mutableIntStateOf(0) }
@@ -1897,9 +1946,7 @@ private fun YandexTrackList(
                             TextButton(onClick = { onAddToMixClick(track) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                             Text("+", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
-                        IconButton(onClick = { onLyricsClick(track) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Notes, contentDescription = "Текст", tint = TextSecondary)
-                        }
+                        FavoriteButton(track)
                         val isDownloaded = track.id in downloadedIds
                         val isDownloading = downloadingTrackId == track.id
                         if (isDownloading) {
