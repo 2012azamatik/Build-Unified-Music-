@@ -1122,6 +1122,31 @@ private fun UnifiedMusicApp() {
 
             if (tab == 3) {
                 LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    var tick by remember { mutableIntStateOf(0) }
+                    val stats = remember(tick) {
+                        fun dirBytes(f: java.io.File?): Long = f?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+                        val lyr = dirBytes(java.io.File(context.filesDir, "lyrics_cache"))
+                        val exo = dirBytes(java.io.File(context.cacheDir, "media3")) + dirBytes(java.io.File(context.cacheDir, "exo_cache"))
+                        val dl = TrackDownloader.getDownloadedTracks(context).sumOf { it.sizeBytes }
+                        Triple(lyr, exo, dl)
+                    }
+                    fun fmtMb(b: Long) = String.format("%.1f МБ", b / (1024f * 1024f))
+                    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = Panel) {
+                        Column(modifier = Modifier.padding(18.dp)) {
+                            Text("Хранилище и кэш", color = Accent, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Text("Потоковый кэш: ${fmtMb(stats.second)}", color = TextPrimary, fontSize = 14.sp)
+                            Text("Кэш текстов (LrcLib): ${fmtMb(stats.first)}", color = TextPrimary, fontSize = 14.sp)
+                            Text("Скачанные треки: ${fmtMb(stats.third)}", color = TextSecondary, fontSize = 14.sp)
+                            Spacer(Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { java.io.File(context.filesDir, "lyrics_cache").deleteRecursively(); tick++ }, modifier = Modifier.weight(1f)) { Text("Очистить тексты", fontSize = 12.sp) }
+                                OutlinedButton(onClick = { java.io.File(context.cacheDir, "media3").deleteRecursively(); java.io.File(context.cacheDir, "exo_cache").deleteRecursively(); tick++ }, modifier = Modifier.weight(1f)) { Text("Очистить кэш", fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                }
                     item {
                         Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = Panel) {
                             Column(modifier = Modifier.padding(18.dp)) {
@@ -1335,6 +1360,14 @@ private fun UnifiedMusicApp() {
                             modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                             shape = RoundedCornerShape(14.dp)
                         ) { Text("+ Создать объединённый микс") }
+                        var showImp by remember { mutableStateOf(false) }
+                        var impTxt by remember { mutableStateOf("") }
+                        val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+                        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { clip.setText(androidx.compose.ui.text.AnnotatedString(mixStore.exportJson())); Toast.makeText(context, "JSON скопирован", Toast.LENGTH_SHORT).show() }, modifier = Modifier.weight(1f)) { Text("Экспорт JSON", fontSize = 12.sp) }
+                            OutlinedButton(onClick = { impTxt = ""; showImp = true }, modifier = Modifier.weight(1f)) { Text("Импорт JSON", fontSize = 12.sp) }
+                        }
+                        if (showImp) AlertDialog(onDismissRequest = { showImp = false }, title = { Text("Импорт JSON") }, text = { OutlinedTextField(value = impTxt, onValueChange = { impTxt = it }, modifier = Modifier.fillMaxWidth().height(140.dp)) }, confirmButton = { TextButton(onClick = { val n = mixStore.importJson(impTxt); unifiedMixes = mixStore.getAll(); Toast.makeText(context, "Импортировано: $n", Toast.LENGTH_SHORT).show(); showImp = false }) { Text("Импорт") } }, dismissButton = { TextButton(onClick = { showImp = false }) { Text("Отмена") } })
                         if (unifiedMixes.isEmpty()) {
                             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                                 Text("Нажмите «+» у любого трека или перенесите плейлист", color = TextSecondary)
@@ -1361,7 +1394,15 @@ private fun UnifiedMusicApp() {
                 } else {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { selectedMixId = null }) { Text("← Все миксы (${activeMix.title})", color = Accent) }
-                        TextButton(onClick = { activeMix.tracks.forEach { playYandexTrack(it) } }) { Text("▶ Играть", color = Accent) }
+                        Row {
+                            TextButton(onClick = { coroutineScope.launch {
+                                val miss = activeMix.tracks.filter { !TrackDownloader.isDownloaded(context, it.id) }
+                                Toast.makeText(context, "Скачивание: ${miss.size}", Toast.LENGTH_SHORT).show()
+                                for (tr in miss) { runCatching { downloadingTrackId = tr.id; val r = streamResolver.resolve(tr.title, tr.artist, tr.durationMs); TrackDownloader.downloadTrack(context, tr, r.url, yandexApi?.downloadCoverBytes(tr.coverUrl)); downloadedTracks = TrackDownloader.getDownloadedTracks(context) } }
+                                downloadingTrackId = null; Toast.makeText(context, "Готово!", Toast.LENGTH_SHORT).show()
+                            } }) { Text("⬇ Скачать всё", color = Accent, fontSize = 12.sp) }
+                            TextButton(onClick = { activeMix.tracks.forEach { playYandexTrack(it) } }) { Text("▶ Играть", color = Accent) }
+                        }
                     }
                     YandexTrackList(
                         modifier = Modifier.fillMaxWidth().weight(1f),

@@ -80,6 +80,40 @@ class UnifiedPlaylistStore(context: Context) {
         saveAll(getAll().filterNot { it.id == playlistId })
     }
 
+
+    fun exportJson(playlistId: String? = null): String {
+        val list = if (playlistId == null) getAll() else getAll().filter { it.id == playlistId }
+        val arr = JSONArray()
+        list.forEach { pl ->
+            val tArr = JSONArray()
+            pl.tracks.forEach { tr ->
+                tArr.put(JSONObject().apply {
+                    put("id", tr.id); put("title", tr.title); put("artist", tr.artist)
+                    put("durationMs", tr.durationMs); put("coverUrl", tr.coverUrl ?: "")
+                })
+            }
+            arr.put(JSONObject().apply { put("title", pl.title); put("tracks", tArr) })
+        }
+        return arr.toString(2)
+    }
+
+    fun importJson(raw: String): Int {
+        val arr = runCatching { JSONArray(raw.trim()) }.getOrNull() ?: return 0
+        var count = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val title = obj.optString("title").ifBlank { "Импорт #${i + 1}" }
+            val tArr = obj.optJSONArray("tracks") ?: continue
+            val tracks = (0 until tArr.length()).mapNotNull { j ->
+                val t = tArr.optJSONObject(j) ?: return@mapNotNull null
+                val tid = t.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                YandexTrack(tid, t.optString("title"), t.optString("artist"), null, t.optLong("durationMs"), t.optString("coverUrl").takeIf { it.isNotBlank() })
+            }
+            if (tracks.isNotEmpty()) { createPlaylist(title, tracks); count++ }
+        }
+        return count
+    }
+
     private fun saveAll(list: List<UnifiedPlaylist>) {
         val arr = JSONArray()
         for (pl in list) {
