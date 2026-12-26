@@ -165,42 +165,42 @@ class YandexMusicApi(
             }
         }
 
+    var waveSetting: String? = null
+    private var waveSession: String? = null
+
     suspend fun fetchMyWaveTracks(queueLastTrackId: String? = null): List<YandexTrack> =
         withContext(Dispatchers.IO) {
-            val qParam = if (!queueLastTrackId.isNullOrBlank()) "&queue=${URLEncoder.encode(queueLastTrackId, "UTF-8")}" else ""
-            val endpoints = listOf(
-                "$BASE_URL/rotor/station/user:onyourwave/tracks?settings2=true$qParam",
-                "$BASE_URL/rotor/station/personal:tracks?settings2=true$qParam",
-                "$BASE_URL/feed"
-            )
-            for (url in endpoints) {
-                val parsed = runCatching {
-                    val response = getWithClientHeader(url)
-                    val result = JSONObject(response).optJSONObject("result") ?: return@runCatching emptyList()
-                    val sequence = result.optJSONArray("sequence")
-                    if (sequence != null) {
-                        buildList {
-                            for (i in 0 until sequence.length()) {
-                                val trackObj = sequence.optJSONObject(i)?.optJSONObject("track") ?: continue
-                                parseTrack(trackObj)?.let(::add)
-                            }
-                        }
-                    } else {
-                        val days = result.optJSONArray("days") ?: return@runCatching emptyList()
-                        buildList {
-                            for (d in 0 until days.length()) {
-                                val tracks = days.optJSONObject(d)?.optJSONArray("tracksToPlay") ?: continue
-                                for (i in 0 until tracks.length()) {
-                                    parseTrack(tracks.optJSONObject(i))?.let(::add)
-                                }
-                            }
-                        }
-                    }
-                }.getOrDefault(emptyList())
-                if (parsed.isNotEmpty()) return@withContext parsed
+            val session = waveSession
+            val result = if (queueLastTrackId == null || session == null) {
+                val seeds = org.json.JSONArray().put("user:onyourwave")
+                waveSetting?.let { seeds.put(it) }
+                postWave("rotor/session/new",
+                    JSONObject().put("seeds", seeds).put("includeTracksInResponse", true))
+            } else {
+                postWave("rotor/session/$session/tracks",
+                    JSONObject().put("queue", org.json.JSONArray().put(queueLastTrackId)))
             }
-            fetchChartTracks(30)
+            result.optString("radioSessionId").takeIf { it.isNotBlank() }?.let { waveSession = it }
+            val sequence = result.optJSONArray("sequence")
+            val tracks = (0 until (sequence?.length() ?: 0)).mapNotNull { i ->
+                sequence?.optJSONObject(i)?.optJSONObject("track")?.let { parseTrack(it) }
+            }
+            if (tracks.isEmpty()) throw IllegalStateException("Яндекс не прислал треки волны")
+            tracks
         }
+
+    private fun postWave(path: String, body: JSONObject): JSONObject {
+        val conn = java.net.URL("$BASE_URL/$path").openConnection() as java.net.HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.connectTimeout = 15000
+        conn.readTimeout = 20000
+        conn.setRequestProperty("Authorization", "OAuth $token")
+        conn.setRequestProperty("X-Yandex-Music-Client", "YandexMusicAndroid/24023621")
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.outputStream.use { it.write(body.toString().toByteArray()) }
+        return JSONObject(readResponse(conn)).getJSONObject("result")
+    }
 
     private fun getWithClientHeader(urlString: String): String {
         val conn = (java.net.URL(urlString).openConnection() as java.net.HttpURLConnection).apply {

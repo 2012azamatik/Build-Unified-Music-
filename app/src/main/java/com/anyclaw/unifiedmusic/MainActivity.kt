@@ -965,58 +965,38 @@ private fun UnifiedMusicApp() {
             Spacer(Modifier.height(20.dp))
 
             if (tab == 0) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (isYandexConnected) {
-                        Surface(
-                            onClick = { homeSource = "wave"; if (yandexWaveTracks.isEmpty()) loadYandexWave() },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (homeSource == "wave") Color(0xFF4C2B73) else Panel
-                        ) {
-                            Column(Modifier.padding(14.dp)) {
-                                Text("Моя волна", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text("Персональный поток", color = TextSecondary, fontSize = 11.sp)
-                            }
-                        }
+                var waveSetting by rememberSaveable { mutableStateOf<String?>(null) }
+                var waveAutoPlay by remember { mutableStateOf(false) }
+                LaunchedEffect(waveAutoPlay, yandexWaveTracks) {
+                    if (waveAutoPlay && yandexWaveTracks.isNotEmpty()) {
+                        waveAutoPlay = false
+                        playYandexTrack(yandexWaveTracks.first())
                     }
-                    Surface(
-                        onClick = { homeSource = "yt"; if (ytExploreTracks.isEmpty()) loadYtExplore() },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(18.dp),
-                        color = if (homeSource == "yt") Color(0xFF4A2328) else Panel
-                    ) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text("YT Рекомендации", color = Color(0xFFFF6B63), fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            Text("Новинки и хиты", color = TextSecondary, fontSize = 11.sp)
-                        }
-                    }
+                }
+                fun startWave() {
+                    homeSource = "wave"
+                    yandexApi?.waveSetting = waveSetting
+                    yandexWaveTracks = emptyList()
+                    waveAutoPlay = true
+                    loadYandexWave()
+                }
+                if (isYandexConnected) {
+                    WaveHero(waveSetting, onPlay = { startWave() }, onSetting = { waveSetting = it; startWave() })
+                    Spacer(Modifier.height(8.dp))
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (isYandexConnected) {
-                        FilterChip(
-                            selected = homeSource == "chart",
-                            onClick = { homeSource = "chart"; if (yandexChartTracks.isEmpty()) loadYandexChart() },
-                            label = { Text("Чарт") }
-                        )
+                    @Composable
+                    fun source(id: String, title: String, load: () -> Unit) {
+                        FilterChip(selected = homeSource == id,
+                            onClick = { homeSource = id; load() }, label = { Text(title) })
                     }
-                    if (spToken != null) {
-                        FilterChip(
-                            selected = homeSource == "spotify_home",
-                            onClick = { homeSource = "spotify_home"; if (spSavedTracks.isEmpty()) loadSpSaved() },
-                            label = { Text("Spotify") }
-                        )
-                    }
-                    FilterChip(
-                        selected = homeSource == "queue",
-                        onClick = { homeSource = "queue" },
-                        label = { Text("Очередь (${queue.size})") }
-                    )
+                    if (isYandexConnected) source("chart", "Чарт") { if (yandexChartTracks.isEmpty()) loadYandexChart() }
+                    source("yt", "YouTube") { if (ytExploreTracks.isEmpty()) loadYtExplore() }
+                    if (spToken != null) source("spotify_home", "Spotify") { if (spSavedTracks.isEmpty()) loadSpSaved() }
+                    source("queue", "Очередь (${queue.size})") {}
                 }
                 Spacer(Modifier.height(10.dp))
             }
@@ -1917,8 +1897,8 @@ private fun YandexTrackList(
                             TextButton(onClick = { onAddToMixClick(track) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                             Text("+", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
-                        TextButton(onClick = { onLyricsClick(track) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                            Text("Текст", color = TextSecondary, fontSize = 11.sp)
+                        IconButton(onClick = { onLyricsClick(track) }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Notes, contentDescription = "Текст", tint = TextSecondary)
                         }
                         val isDownloaded = track.id in downloadedIds
                         val isDownloading = downloadingTrackId == track.id
