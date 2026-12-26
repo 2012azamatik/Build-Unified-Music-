@@ -61,6 +61,8 @@ import com.anyclaw.unifiedmusic.data.spotify.SpotifyApi
 import com.anyclaw.unifiedmusic.data.spotify.SpotifyPlaylist
 import com.anyclaw.unifiedmusic.data.spotify.SpotifyTokenStore
 import com.anyclaw.unifiedmusic.data.spotify.SpotifyTrack
+import com.anyclaw.unifiedmusic.data.playlist.UnifiedPlaylist
+import com.anyclaw.unifiedmusic.data.playlist.UnifiedPlaylistStore
 import com.anyclaw.unifiedmusic.data.yandex.YandexTrack
 import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeCookieStore
 import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeMusicApi
@@ -666,6 +668,11 @@ private fun UnifiedMusicApp() {
     }
 
     var lyricsTrackDialog by remember { mutableStateOf<YandexTrack?>(null) }
+    val mixStore = remember { UnifiedPlaylistStore(context) }
+    var unifiedMixes by remember { mutableStateOf(mixStore.getAll()) }
+    var selectedMixId by remember { mutableStateOf<String?>(null) }
+    var tracksToMerge by remember { mutableStateOf<List<YandexTrack>?>(null) }
+    var newMixTitleInput by remember { mutableStateOf("") }
     var showWelcomeDialog by remember {
         mutableStateOf(!preferences.getBoolean("welcome_shown", false) && !isYandexConnected && ytCookie == null && spToken == null)
     }
@@ -783,6 +790,50 @@ private fun UnifiedMusicApp() {
                     showWelcomeDialog = false
                 }) { Text("Продолжить без входа") }
             }
+        )
+    }
+
+    if (tracksToMerge != null) {
+        val pending = tracksToMerge!!
+        AlertDialog(
+            onDismissRequest = { tracksToMerge = null },
+            title = { Text("Добавить в микс (${pending.size} трек.)", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newMixTitleInput,
+                        onValueChange = { newMixTitleInput = it },
+                        label = { Text("Новый микс (название)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            mixStore.createPlaylist(newMixTitleInput, pending)
+                            unifiedMixes = mixStore.getAll()
+                            newMixTitleInput = ""
+                            tracksToMerge = null
+                            Toast.makeText(context, "Создан новый микс!", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("+ Создать и перенести") }
+                    if (unifiedMixes.isNotEmpty()) {
+                        Text("Или объединить с существующим:", fontSize = 13.sp, color = TextSecondary)
+                        unifiedMixes.forEach { mix ->
+                            OutlinedButton(
+                                onClick = {
+                                    mixStore.mergeTracksInto(mix.id, pending)
+                                    unifiedMixes = mixStore.getAll()
+                                    tracksToMerge = null
+                                    Toast.makeText(context, "Добавлено в «${mix.title}»", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("${mix.title} (${mix.tracks.size})") }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { tracksToMerge = null }) { Text("Отмена") } }
         )
     }
 
@@ -1049,6 +1100,7 @@ private fun UnifiedMusicApp() {
 
             if (tab == 2) {
                 val libPills = buildList {
+                    add(Triple("mixes", "Мои миксы (${unifiedMixes.size})") { librarySource = "mixes"; selectedMixId = null; unifiedMixes = mixStore.getAll() })
                     add(Triple("all", "Все треки") { librarySource = "all"; onlyFavorites = false })
                     add(Triple("favorites", "Избранное") { librarySource = "favorites"; onlyFavorites = true })
                     if (isYandexConnected) {
@@ -1274,6 +1326,63 @@ private fun UnifiedMusicApp() {
                         }
                     }
                 }
+            } else if (tab == 2 && librarySource == "mixes") {
+                val activeMix = unifiedMixes.firstOrNull { it.id == selectedMixId }
+                if (activeMix == null) {
+                    Column(Modifier.fillMaxWidth().weight(1f)) {
+                        Button(
+                            onClick = { newMixTitleInput = ""; tracksToMerge = emptyList() },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) { Text("+ Создать объединённый микс") }
+                        if (unifiedMixes.isEmpty()) {
+                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                Text("Нажмите «+» у любого трека или перенесите плейлист", color = TextSecondary)
+                            }
+                        } else {
+                            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(unifiedMixes.size) { idx ->
+                                    val mix = unifiedMixes[idx]
+                                    Surface(onClick = { selectedMixId = mix.id }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = Panel) {
+                                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(mix.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                                Text("Треков: ${mix.tracks.size}", color = TextSecondary, fontSize = 13.sp)
+                                            }
+                                            TextButton(onClick = { mixStore.deletePlaylist(mix.id); unifiedMixes = mixStore.getAll() }) {
+                                                Text("Удалить", color = PinkAccent, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { selectedMixId = null }) { Text("← Все миксы (${activeMix.title})", color = Accent) }
+                        TextButton(onClick = { activeMix.tracks.forEach { playYandexTrack(it) } }) { Text("▶ Играть", color = Accent) }
+                    }
+                    YandexTrackList(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        tracks = activeMix.tracks,
+                        covers = yandexCovers,
+                        loading = false,
+                        error = null,
+                        emptyMessage = "В миксе пока пусто",
+                        currentMediaId = queue.getOrNull(currentIndex)?.mediaId,
+                        isPlaying = playing,
+                        resolvingTrackId = resolvingTrackId,
+                        onRetry = {},
+                        downloadedIds = downloadedTracks.map { it.id }.toSet(),
+                        downloadingTrackId = downloadingTrackId,
+                        onAddToMixClick = { tracksToMerge = listOf(it) },
+                        onAddToMixClick = { tracksToMerge = listOf(it) },
+                    onLyricsClick = { lyricsTrackDialog = it },
+                        onDownloadClick = { downloadYandexTrack(it) },
+                        onTrackClick = { playYandexTrack(it) }
+                    )
+                }
             } else if (tab == 2 && librarySource == "sp_playlists" && selectedSpPlaylist == null && spToken != null) {
                 if (yandexLoading) {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }
@@ -1295,7 +1404,15 @@ private fun UnifiedMusicApp() {
                 }
             } else if (activeSpTracks != null) {
                 if (tab == 2 && librarySource == "sp_playlists" && selectedSpPlaylist != null) {
-                    TextButton(onClick = { selectedSpPlaylist = null }) { Text("← Все плейлисты (${selectedSpPlaylist?.title.orEmpty()})", color = Color(0xFF1DB954)) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { selectedSpPlaylist = null }) { Text("← Все плейлисты", color = Color(0xFF1DB954)) }
+                        if (spPlaylistTracks.isNotEmpty()) {
+                            TextButton(onClick = {
+                                newMixTitleInput = selectedSpPlaylist?.title.orEmpty()
+                                tracksToMerge = spPlaylistTracks.map { YandexTrack("sp_${it.id}", it.title, it.artist, null, it.durationMs, it.coverUrl) }
+                            }) { Text("+ В микс", color = Accent, fontWeight = FontWeight.Bold) }
+                        }
+                    }
                 }
                 YandexTrackList(
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -1316,6 +1433,7 @@ private fun UnifiedMusicApp() {
                     },
                     downloadedIds = downloadedTracks.map { it.id }.toSet(),
                     downloadingTrackId = downloadingTrackId,
+                    onAddToMixClick = { tracksToMerge = listOf(it) },
                     onLyricsClick = { lyricsTrackDialog = it },
                     onDownloadClick = { downloadYandexTrack(it) },
                     onTrackClick = { playYandexTrack(it) }
@@ -1340,6 +1458,7 @@ private fun UnifiedMusicApp() {
                     },
                     downloadedIds = downloadedTracks.map { it.id }.toSet(),
                     downloadingTrackId = downloadingTrackId,
+                    onAddToMixClick = { tracksToMerge = listOf(it) },
                     onLyricsClick = { lyricsTrackDialog = it },
                     onDownloadClick = { ytAsYa -> downloadYandexTrack(ytAsYa) },
                     onTrackClick = { ytAsYa ->
@@ -1379,6 +1498,7 @@ private fun UnifiedMusicApp() {
                     downloadedIds = downloadedTracks.map { it.id }.toSet(),
                     downloadingTrackId = downloadingTrackId,
                     onDownloadClick = { downloadYandexTrack(it) },
+                    onAddToMixClick = { tracksToMerge = listOf(it) },
                     onLyricsClick = { lyricsTrackDialog = it },
                     onTrackClick = { playYandexTrack(it) }
                 )
@@ -1649,6 +1769,7 @@ private fun YandexTrackList(
     onRetry: () -> Unit,
     downloadedIds: Set<String> = emptySet(),
     downloadingTrackId: String? = null,
+    onAddToMixClick: (YandexTrack) -> Unit = {},
     onLyricsClick: (YandexTrack) -> Unit = {},
     onDownloadClick: (YandexTrack) -> Unit = {},
     onTrackClick: (YandexTrack) -> Unit
@@ -1776,7 +1897,10 @@ private fun YandexTrackList(
                                 )
                             }
 
-                            TextButton(onClick = { onLyricsClick(track) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            TextButton(onClick = { onAddToMixClick(track) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text("+", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
+                        TextButton(onClick = { onLyricsClick(track) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                             Text("Текст", color = TextSecondary, fontSize = 11.sp)
                         }
                         val isDownloaded = track.id in downloadedIds
