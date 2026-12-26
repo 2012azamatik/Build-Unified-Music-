@@ -1104,7 +1104,7 @@ private fun UnifiedMusicApp() {
                     add(Triple("all", "Все треки") { librarySource = "all"; onlyFavorites = false })
                     add(Triple("favorites", "Избранное") { librarySource = "favorites"; onlyFavorites = true })
                     if (isYandexConnected) {
-                        add(Triple("yandex", "Яндекс") { librarySource = "yandex"; if (yandexLikedTracks.isEmpty()) loadYandexLikes() })
+                        add(Triple("yandex", "Яндекс") { librarySource = "yandex"; if (yandexLikedTracks.isEmpty()) loadYandexLiked() })
                         add(Triple("playlists", "Плейлисты") { librarySource = "playlists"; selectedPlaylist = null; if (yandexPlaylists.isEmpty()) loadYandexPlaylists() })
                     }
                     if (ytCookie != null) {
@@ -1114,7 +1114,7 @@ private fun UnifiedMusicApp() {
                         add(Triple("spotify", "Spotify") { librarySource = "spotify"; if (spSavedTracks.isEmpty()) loadSpSaved() })
                         add(Triple("sp_playlists", "SP Плейлисты") { librarySource = "sp_playlists"; selectedSpPlaylist = null; if (spPlaylists.isEmpty()) loadSpPlaylists() })
                     }
-                    add(Triple("offline", "Скачанное (${downloadedTracks.size})") { librarySource = "offline"; downloadedTracks = TrackDownloader.listDownloaded(context) })
+                    add(Triple("offline", "Скачанное (${downloadedTracks.size})") { librarySource = "offline"; downloadedTracks = TrackDownloader.getDownloadedTracks(context) })
                 }
                 SourcePillRow(items = libPills, selectedKey = librarySource)
                 Spacer(Modifier.height(12.dp))
@@ -1418,7 +1418,6 @@ private fun UnifiedMusicApp() {
                         downloadedIds = downloadedTracks.map { it.id }.toSet(),
                         downloadingTrackId = downloadingTrackId,
                         onAddToMixClick = { tracksToMerge = listOf(it) },
-                        onAddToMixClick = { tracksToMerge = listOf(it) },
                     onLyricsClick = { lyricsTrackDialog = it },
                         onDownloadClick = { downloadYandexTrack(it) },
                         onTrackClick = { playYandexTrack(it) }
@@ -1450,7 +1449,7 @@ private fun UnifiedMusicApp() {
                         if (spPlaylistTracks.isNotEmpty()) {
                             TextButton(onClick = {
                                 newMixTitleInput = selectedSpPlaylist?.title.orEmpty()
-                                tracksToMerge = spPlaylistTracks.map { YandexTrack("sp_${it.id}", it.title, it.artist, null, it.durationMs, it.coverUrl) }
+                                tracksToMerge = spPlaylistTracks.map { YandexTrack(id="sp_${it.id}", title=it.title, artist=it.artist, albumId=null, durationMs=it.durationMs, coverUrl=it.coverUrl) }
                             }) { Text("+ В микс", color = Accent, fontWeight = FontWeight.Bold) }
                         }
                     }
