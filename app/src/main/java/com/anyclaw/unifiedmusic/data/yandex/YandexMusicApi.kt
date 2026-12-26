@@ -196,9 +196,16 @@ class YandexMusicApi(
         conn.connectTimeout = 15000
         conn.readTimeout = 20000
         conn.setRequestProperty("Authorization", "OAuth $token")
+        conn.setRequestProperty("User-Agent", "Yandex-Music-API")
         conn.setRequestProperty("X-Yandex-Music-Client", "YandexMusicAndroid/24023621")
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.outputStream.use { it.write(body.toString().toByteArray()) }
+        conn.setRequestProperty("Accept", "application/json")
+        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        if (conn.responseCode in 400..499) {
+            val st = waveSetting?.replace(":", "-") ?: "user:onyourwave"
+            val fb = JSONObject(getWithClientHeader("$BASE_URL/rotor/station/$st/tracks?settings2=true"))
+            return fb.getJSONObject("result")
+        }
         return JSONObject(readResponse(conn)).getJSONObject("result")
     }
 
