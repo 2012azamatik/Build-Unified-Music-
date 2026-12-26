@@ -105,13 +105,7 @@ class PlaybackService : MediaSessionService() {
                 savePlaybackState()
             }
 
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int
-            ) {
-                savePlaybackState()
-            }
+
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 savePlaybackState()

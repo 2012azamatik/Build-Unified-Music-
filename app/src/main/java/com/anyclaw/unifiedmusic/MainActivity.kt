@@ -692,18 +692,18 @@ private fun UnifiedMusicApp() {
     LaunchedEffect(tab, searchSource, query, yandexApi) {
         if (tab == 1 && searchSource == "spotify" && spToken != null) {
             val trimmed = query.trim()
-            if (trimmed.length >= 2) { delay(450); searchSpotify(trimmed) }
+            if (trimmed.length >= 2) { delay(if (screen == "player") 450L else 1500L); searchSpotify(trimmed) }
             return@LaunchedEffect
         }
         if (tab == 1 && searchSource == "yt") {
             val trimmed = query.trim()
-            if (trimmed.length >= 2) { delay(450); searchYtMusic(trimmed) }
+            if (trimmed.length >= 2) { delay(if (screen == "player") 450L else 1500L); searchYtMusic(trimmed) }
             return@LaunchedEffect
         }
         if (tab == 1 && searchSource == "yandex" && yandexApi != null) {
             val trimmed = query.trim()
             if (trimmed.length >= 2) {
-                delay(450)
+                delay(if (screen == "player") 450L else 1500L)
                 searchYandex(trimmed)
             } else if (trimmed.isEmpty()) {
                 yandexSearchTracks = emptyList()
