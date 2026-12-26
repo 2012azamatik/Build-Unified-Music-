@@ -73,11 +73,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val AppBackground = Color(0xFF100E17)
-private val Panel = Color(0xFF211D2D)
+private val Panel get() = if (Glass.on) Color(0x26FFFFFF) else Color(0xFF1C1A23)
 private val Accent = Color(0xFFC29AFF)
 private val TextPrimary = Color(0xFFF8F5FF)
 private val TextSecondary = Color(0xFFB6AFC8)
-private val BottomPanel = Color(0xFF17141F)
+private val BottomPanel get() = if (Glass.on) Color(0x40FFFFFF) else Color(0xFF121116)
 private val PinkAccent = Color(0xFFFF85AD)
 
 private fun loadEmbeddedArtwork(context: Context, uri: Uri?): ByteArray? {
@@ -111,12 +111,13 @@ private fun decodeSampledArtwork(bytes: ByteArray, maxSizePx: Int = 192): ImageB
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Glass.load(this)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Accent,
                     background = AppBackground,
-                    surface = Panel,
+                    surface = Color(0xFF211D2D),
                     onBackground = TextPrimary,
                     onSurface = TextPrimary
                 )
@@ -959,7 +960,7 @@ private fun UnifiedMusicApp() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF302044), AppBackground, AppBackground)))
+            .muzonBackground()
     ) {
         Column(
             modifier = Modifier
@@ -1030,7 +1031,15 @@ private fun UnifiedMusicApp() {
                         librarySource = "mixes"
                         tab = 2
                     }
+                    LaunchedEffect(yandexApi) {
+                        if (yandexLikedTracks.isEmpty()) loadYandexLiked()
+                        if (yandexChartTracks.isEmpty()) loadYandexChart()
+                    }
                     HomeFeed(
+                        api = yandexApi,
+                        liked = yandexLikedTracks,
+                        chart = yandexChartTracks,
+                        onTrack = { playYandexTrack(it) },
                         modifier = Modifier.weight(1f),
                         playlists = mixStore.getAll(),
                         wave = {
@@ -1128,6 +1137,12 @@ private fun UnifiedMusicApp() {
             if (tab == 0 && homeSource == "home") {
             } else if (tab == 3) {
                 LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Жидкое стекло", color = TextPrimary, modifier = Modifier.weight(1f))
+                        Switch(checked = Glass.on, onCheckedChange = { Glass.set(context, it) })
+                    }
+                }
                 item {
                     var tick by remember { mutableIntStateOf(0) }
                     val stats = remember(tick) {
@@ -1661,7 +1676,7 @@ private fun UnifiedMusicApp() {
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 shape = RoundedCornerShape(22.dp),
-                color = Color(0xFF322445)
+                color = if (Glass.on) Color(0x33FFFFFF) else Color(0xFF27222F)
             ) {
                 Column {
                     Row(
