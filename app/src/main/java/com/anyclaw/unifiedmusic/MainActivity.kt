@@ -1034,7 +1034,7 @@ private fun UnifiedMusicApp() {
                 )
                 if (isYandexConnected) {
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = searchSource == "queue",
                             onClick = { searchSource = "queue" },
