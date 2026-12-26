@@ -107,7 +107,7 @@ class UnifiedPlaylistStore(context: Context) {
             val tracks = (0 until tArr.length()).mapNotNull { j ->
                 val t = tArr.optJSONObject(j) ?: return@mapNotNull null
                 val tid = t.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                YandexTrack(tid, t.optString("title"), t.optString("artist"), null, t.optLong("durationMs"), t.optString("coverUrl").takeIf { it.isNotBlank() })
+                YandexTrack(id = tid, title = t.optString("title"), artist = t.optString("artist"), albumId = null, durationMs = t.optLong("durationMs", 0L), coverUrl = t.optString("coverUrl").takeIf { it.isNotBlank() })
             }
             if (tracks.isNotEmpty()) { createPlaylist(title, tracks); count++ }
         }
