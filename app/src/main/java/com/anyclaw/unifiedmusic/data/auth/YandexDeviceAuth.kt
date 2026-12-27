@@ -9,7 +9,8 @@ import java.net.URLEncoder
 import java.util.UUID
 
 class YandexDeviceAuth(
-    private val clientId: String
+    private val clientId: String,
+    private val clientSecret: String = "53bc75238f0c4d08a118e51fe9203300"
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var workerThread: Thread? = null
@@ -32,7 +33,7 @@ class YandexDeviceAuth(
                 onMain { onStatus("Подключаемся к Яндексу…") }
 
                 val codeResponseStr = post(
-                    "https://oauth.yandex.com/device/code",
+                    "https://oauth.yandex.ru/device/code",
                     form(
                         "client_id" to clientId,
                         "device_id" to deviceId,
@@ -43,7 +44,7 @@ class YandexDeviceAuth(
                 val codeJson = JSONObject(codeResponseStr)
                 val deviceCode = codeJson.optString("device_code")
                 val userCode = codeJson.optString("user_code")
-                val verificationUrl = codeJson.optString("verification_url", "https://oauth.yandex.com/device")
+                val verificationUrl = codeJson.optString("verification_url", "https://oauth.yandex.ru/device")
                 val interval = codeJson.optLong("interval", 5L).coerceIn(2L, 60L)
                 val expiresIn = codeJson.optLong("expires_in", 600L).coerceIn(60L, 3600L)
 
@@ -67,8 +68,13 @@ class YandexDeviceAuth(
 
                     val tokenResponseStr = try {
                         post(
-                            "https://build-unified-music.onrender.com/token",
-                            form("device_code" to deviceCode)
+                            "https://oauth.yandex.ru/token",
+                            form(
+                                "grant_type" to "device_code",
+                                "code" to deviceCode,
+                                "client_id" to clientId,
+                                "client_secret" to clientSecret
+                            )
                         )
                     } catch (_: Exception) {
                         continue
@@ -94,7 +100,6 @@ class YandexDeviceAuth(
 
                 throw IllegalStateException("Время ожидания входа истекло")
             } catch (_: InterruptedException) {
-                // Отменено
             } catch (e: Exception) {
                 val msg = when {
                     e.message?.contains("Unable to resolve host") == true -> "Нет подключения к интернету"

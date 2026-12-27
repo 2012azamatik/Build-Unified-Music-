@@ -32,7 +32,7 @@ fun YandexAuthDialog(
 ) {
     val context = LocalContext.current
     var userCode by remember { mutableStateOf("") }
-    var verifyUrl by remember { mutableStateOf("https://oauth.yandex.com/device") }
+    var verifyUrl by remember { mutableStateOf("https://oauth.yandex.ru/device") }
     var statusText by remember { mutableStateOf("Получение кода...") }
     var errorText by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(true) }
