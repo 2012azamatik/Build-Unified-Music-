@@ -56,28 +56,21 @@ class PlaybackService : MediaSessionService() {
             .setConnectTimeoutMs(15000)
             .setReadTimeoutMs(25000)
             .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(
-                mapOf(
-                    "Origin" to "https://youtube.com",
-                    "Referer" to "https://youtube.com"
-                )
-            )
 
         val resolvingDataSourceFactory = ResolvingDataSource.Factory(httpDataSourceFactory) { dataSpec: DataSpec ->
             val urlStr = dataSpec.uri.toString()
             val isMobileClient = urlStr.contains("c=ANDROID", ignoreCase = true) ||
                 urlStr.contains("c=IOS", ignoreCase = true) ||
                 urlStr.contains("c=TVHTML5", ignoreCase = true)
-            if (isMobileClient) {
-                dataSpec.buildUpon()
-                    .setHttpRequestHeaders(
-                        mapOf(
-                            "User-Agent" to "com.google.android.youtube/19.29.37 (Linux; U; Android 14; en_US) gzip"
-                        )
-                    )
-                    .build()
-            } else {
-                dataSpec
+            val isYt = urlStr.contains("googlevideo.com", ignoreCase = true) || urlStr.contains("youtube.com", ignoreCase = true)
+            when {
+                isMobileClient -> dataSpec.buildUpon().setHttpRequestHeaders(
+                    mapOf("User-Agent" to "com.google.android.youtube/19.29.37 (Linux; U; Android 14; en_US) gzip")
+                ).build()
+                isYt -> dataSpec.buildUpon().setHttpRequestHeaders(
+                    mapOf("Origin" to "https://youtube.com", "Referer" to "https://youtube.com")
+                ).build()
+                else -> dataSpec
             }
         }
 

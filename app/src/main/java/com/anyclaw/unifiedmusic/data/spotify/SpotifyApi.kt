@@ -91,7 +91,7 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
                     "refresh_token" to store.get("refresh_token").orEmpty()))
                 return getApi(path, false)
             }
-            if (!resp.isSuccessful) throw IllegalStateException("Spotify HTTP ${resp.code}")
+            if (!resp.isSuccessful) throw IllegalStateException(if (resp.code == 403) "Spotify 403: добавьте свой email в Users & Access в Spotify Dashboard или войдите заново" else "Spotify HTTP ${resp.code}")
             return JSONObject(resp.body?.string().orEmpty())
         }
     }
@@ -113,7 +113,7 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
     }
 
     suspend fun fetchPlaylistTracks(playlistId: String): List<SpotifyTrack> = withContext(Dispatchers.IO) {
-        tracks(getApi("/playlists/$playlistId/items?limit=50"))
+        tracks(getApi("/playlists/$playlistId/tracks?limit=50"))
     }
 
     suspend fun fetchUserPlaylists(): List<SpotifyPlaylist> = withContext(Dispatchers.IO) {

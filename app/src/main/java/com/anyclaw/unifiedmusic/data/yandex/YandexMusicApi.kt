@@ -190,21 +190,20 @@ class YandexMusicApi(
         }
 
     private fun postWave(path: String, body: JSONObject): JSONObject {
-        val conn = java.net.URL("$BASE_URL/$path").openConnection() as java.net.HttpURLConnection
+        val conn = URL("$BASE_URL/$path").openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.connectTimeout = 15000
         conn.readTimeout = 20000
         conn.setRequestProperty("Authorization", "OAuth $token")
-        conn.setRequestProperty("User-Agent", "Yandex-Music-API")
-        conn.setRequestProperty("X-Yandex-Music-Client", "YandexMusicAndroid/24023621")
+        conn.setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
         conn.setRequestProperty("Accept", "application/json")
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         if (conn.responseCode in 400..499) {
-            val st = waveSetting?.replace(":", "-") ?: "user:onyourwave"
-            val fb = JSONObject(getWithClientHeader("$BASE_URL/rotor/station/$st/tracks?settings2=true"))
-            return fb.getJSONObject("result")
+            conn.disconnect()
+            val st = waveSetting ?: "user:onyourwave"
+            return JSONObject(get("$BASE_URL/rotor/station/$st/tracks?settings2=true")).getJSONObject("result")
         }
         return JSONObject(readResponse(conn)).getJSONObject("result")
     }
