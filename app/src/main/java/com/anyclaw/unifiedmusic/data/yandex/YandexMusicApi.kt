@@ -171,24 +171,18 @@ class YandexMusicApi(
     suspend fun fetchMyWaveTracks(queueLastTrackId: String? = null): List<YandexTrack> =
         withContext(Dispatchers.IO) {
             val cleanId = queueLastTrackId?.substringAfter(":")?.substringBefore(":")
-            val sessionTracks = runCatching {
-                val sid = waveSessionId
-                val res = if (cleanId.isNullOrBlank() || sid.isNullOrBlank()) {
-                    val seeds = org.json.JSONArray().put("user:onyourwave")
-                    waveSetting?.let { seeds.put(it) }
-                    postJson("$BASE_URL/rotor/session/new", JSONObject().put("seeds", seeds).put("includeTracksInResponse", true))
-                } else {
-                    postJson("$BASE_URL/rotor/session/$sid/tracks", JSONObject().put("queue", org.json.JSONArray().put(cleanId)))
-                }
-                res.optString("radioSessionId").takeIf { it.isNotBlank() }?.let { waveSessionId = it }
-                parseWaveSequence(res)
-            }.getOrDefault(emptyList())
-            if (sessionTracks.isNotEmpty()) return@withContext sessionTracks
-
             val qParam = if (!cleanId.isNullOrBlank()) "&queue=$cleanId" else ""
-            val station = waveSetting ?: "user:onyourwave"
-            val res = JSONObject(get("$BASE_URL/rotor/station/$station/tracks?settings2=true$qParam")).getJSONObject("result")
-            parseWaveSequence(res).ifEmpty { throw IllegalStateException("Не удалось загрузить треки Моей волны") }
+            if (waveSetting != null) {
+                runCatching {
+                    val parts = waveSetting!!.split(":")
+                    if (parts.size == 2) {
+                        val key = parts[0].removePrefix("setting").replaceFirstChar { it.lowercase() }
+                        postJson("$BASE_URL/rotor/station/user:onyourwave/settings2", JSONObject().put(key, parts[1]))
+                    }
+                }
+            }
+            val res = JSONObject(get("$BASE_URL/rotor/station/user:onyourwave/tracks?settings2=true$qParam")).getJSONObject("result")
+            parseWaveSequence(res).ifEmpty { throw IllegalStateException("Волна не вернула треки") }
         }
 
     private fun parseWaveSequence(result: JSONObject): List<YandexTrack> {
@@ -201,7 +195,6 @@ class YandexMusicApi(
             requestMethod = "POST"; doOutput = true; connectTimeout = 20_000; readTimeout = 20_000
             setRequestProperty("Authorization", "OAuth $token")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("Accept-Language", "ru")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
         }
@@ -594,7 +587,10 @@ class YandexMusicApi(
                     401 -> "Токен Яндекс ID недействителен или истёк. Войдите заново."
                     403 -> "Доступ запрещён (возможно, нужна подписка Яндекс Плюс)."
                     404 -> "Трек или раздел не найден."
-                    else -> "Ошибка Яндекс Музыки (HTTP $code)"
+                    else -> {
+                            val errDetail = runCatching { JSONObject(text).optJSONObject("error")?.optString("message") }.getOrNull()?.takeIf { it.isNotBlank() } ?: text.take(120)
+                            "Ошибка Яндекс Музыки (HTTP $code): $errDetail"
+                        }
                 }
                 throw IllegalStateException(message)
             }
