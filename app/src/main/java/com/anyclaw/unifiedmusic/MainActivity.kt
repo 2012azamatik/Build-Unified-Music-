@@ -68,6 +68,7 @@ import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeCookieStore
 import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeMusicApi
 import com.anyclaw.unifiedmusic.data.ytmusic.YtMusicTrack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -214,6 +215,15 @@ private fun UnifiedMusicApp() {
     var spPlaylistTracks by remember { mutableStateOf<List<SpotifyTrack>>(emptyList()) }
     var yandexLoading by remember { mutableStateOf(false) }
     var yandexError by remember { mutableStateOf<String?>(null) }
+    var homeLoading by remember { mutableStateOf(false) }
+    var homeError by remember { mutableStateOf<String?>(null) }
+    var waveLoading by remember { mutableStateOf(false) }
+    var waveError by remember { mutableStateOf<String?>(null) }
+    var spotifyHomeLoading by remember { mutableStateOf(false) }
+    var spotifyHomeError by remember { mutableStateOf<String?>(null) }
+    var homeRequestId by remember { mutableStateOf(0) }
+    var waveRequestId by remember { mutableStateOf(0) }
+    var spotifyHomeRequestId by remember { mutableStateOf(0) }
     var resolvingTrackId by remember { mutableStateOf<String?>(null) }
     var downloadingTrackId by remember { mutableStateOf<String?>(null) }
     var downloadedTracks by remember { mutableStateOf<List<DownloadedTrack>>(TrackDownloader.getDownloadedTracks(context)) }
@@ -250,6 +260,15 @@ private fun UnifiedMusicApp() {
         yandexPlaylistTracks = emptyList()
         yandexSearchTracks = emptyList()
         yandexError = null
+        homeError = null
+        waveError = null
+        spotifyHomeError = null
+        homeRequestId++
+        waveRequestId++
+        spotifyHomeRequestId++
+        homeLoading = false
+        waveLoading = false
+        spotifyHomeLoading = false
         Toast.makeText(context, "Вы вышли из Яндекс ID", Toast.LENGTH_SHORT).show()
     }
 
@@ -277,21 +296,58 @@ private fun UnifiedMusicApp() {
         }
     }
 
-    fun loadYandexWave(append: Boolean = false) {
-        val api = yandexApi ?: return
+    fun loadHomeFeed(force: Boolean = false) {
+        val api = yandexApi ?: run {
+            homeError = "Войдите в Яндекс Музыку в Настройках"
+            return
+        }
+        val tokenAtStart = yandexToken
+        val needLiked = force || yandexLikedTracks.isEmpty()
+        val needChart = force || yandexChartTracks.isEmpty()
+        if (!needLiked && !needChart) return
+        val requestId = ++homeRequestId
         coroutineScope.launch {
-            if (!append) { yandexLoading = true; yandexError = null }
+            homeLoading = true
+            homeError = null
+            val likedDeferred = if (needLiked) async { runCatching { api.fetchLikedTracks() } } else null
+            val chartDeferred = if (needChart) async { runCatching { api.fetchChartTracks() } } else null
+            val liked = likedDeferred?.await()
+            val chart = chartDeferred?.await()
+            if (requestId != homeRequestId || yandexToken != tokenAtStart) return@launch
+            liked?.onSuccess { yandexLikedTracks = it }
+            chart?.onSuccess { yandexChartTracks = it }
+            val failures = listOfNotNull(
+                liked?.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let { "Любимые треки: $it" },
+                chart?.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let { "Чарт: $it" }
+            )
+            val succeeded = (liked?.isSuccess == true) || (chart?.isSuccess == true)
+            homeError = if (!succeeded && failures.isNotEmpty()) failures.joinToString("\n") else null
+            homeLoading = false
+        }
+    }
+
+    fun loadYandexWave(append: Boolean = false) {
+        val api = yandexApi ?: run {
+            waveError = "Войдите в Яндекс Музыку в Настройках"
+            return
+        }
+        val tokenAtStart = yandexToken
+        val requestId = ++waveRequestId
+        coroutineScope.launch {
+            if (!append) { waveLoading = true; waveError = null }
             val lastId = if (append) yandexWaveTracks.lastOrNull()?.id else null
-            runCatching { api.fetchMyWaveTracks(lastId) }
+            val result = runCatching { api.fetchMyWaveTracks(lastId) }
+            if (requestId != waveRequestId || yandexToken != tokenAtStart) return@launch
+            result
                 .onSuccess { fresh ->
                     if (fresh.isEmpty() && !append) {
-                        yandexError = "Моя волна не вернула треки"
+                        waveError = "Моя волна не вернула треки"
                     } else {
                         yandexWaveTracks = if (append) (yandexWaveTracks + fresh).distinctBy { it.id } else fresh
                     }
                 }
-                .onFailure { if (!append) yandexError = it.message ?: "Ошибка Моей волны" }
-            if (!append) yandexLoading = false
+                .onFailure { if (!append) waveError = it.message ?: "Ошибка Моей волны" }
+            if (!append) waveLoading = false
         }
     }
 
@@ -391,6 +447,25 @@ private fun UnifiedMusicApp() {
                 .onSuccess { spSavedTracks = it }
                 .onFailure { yandexError = it.message ?: "Ошибка Spotify" }
             yandexLoading = false
+        }
+    }
+
+    fun loadSpotifyHome() {
+        val tokenAtStart = spToken
+        if (tokenAtStart == null) {
+            spotifyHomeError = "Войдите в Spotify в Настройках"
+            return
+        }
+        val requestId = ++spotifyHomeRequestId
+        coroutineScope.launch {
+            spotifyHomeLoading = true
+            spotifyHomeError = null
+            val result = runCatching { spApi.fetchSavedTracks() }
+            if (requestId != spotifyHomeRequestId || spToken != tokenAtStart) return@launch
+            result
+                .onSuccess { spSavedTracks = it }
+                .onFailure { spotifyHomeError = it.message ?: "Ошибка Spotify" }
+            spotifyHomeLoading = false
         }
     }
 
@@ -712,13 +787,8 @@ private fun UnifiedMusicApp() {
 
     LaunchedEffect(Unit) {
         if (homeSource == "queue") {
-            if (isYandexConnected) {
-                homeSource = "wave"
-                if (yandexWaveTracks.isEmpty()) loadYandexWave()
-            } else {
-                homeSource = "yt"
-                if (ytExploreTracks.isEmpty()) loadYtExplore()
-            }
+            homeSource = "home"
+            if (isYandexConnected) loadHomeFeed()
         }
     }
 
@@ -911,6 +981,12 @@ private fun UnifiedMusicApp() {
                 yandexChartTracks = emptyList()
                 yandexLikedTracks = emptyList()
                 yandexError = null
+                homeError = null
+                waveError = null
+                homeRequestId++
+                waveRequestId++
+                homeLoading = false
+                waveLoading = false
                 lastStreamDiagnostic = null
                 showYandexAuthDialog = false
             }
@@ -947,6 +1023,16 @@ private fun UnifiedMusicApp() {
                         if (trimmed.isNotEmpty()) {
                             yandexTokenStore.save(trimmed)
                             yandexToken = trimmed
+                            yandexWaveTracks = emptyList()
+                            yandexChartTracks = emptyList()
+                            yandexLikedTracks = emptyList()
+                            yandexError = null
+                            homeError = null
+                            waveError = null
+                            homeRequestId++
+                            waveRequestId++
+                            homeLoading = false
+                            waveLoading = false
                             lastStreamDiagnostic = null
                             manualTokenInput = ""
                             showManualTokenDialog = false
@@ -1011,11 +1097,14 @@ private fun UnifiedMusicApp() {
                     }
                 }
                 fun startWave() {
-                    val api = yandexApi ?: return
+                    val api = yandexApi ?: run {
+                        waveError = "Войдите в Яндекс Музыку в Настройках"
+                        return
+                    }
                     homeSource = "wave"
                     api.waveSetting = waveSetting
                     yandexWaveTracks = emptyList()
-                    yandexError = null
+                    waveError = null
                     waveAutoPlay = true
                     loadYandexWave()
                 }
@@ -1024,14 +1113,31 @@ private fun UnifiedMusicApp() {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     @Composable
-                    fun source(id: String, title: String, load: () -> Unit) {
-                        FilterChip(selected = homeSource == id,
+                    fun source(id: String, title: String, selected: Boolean, load: () -> Unit) {
+                        FilterChip(selected = selected,
                             onClick = { homeSource = id; load() }, label = { Text(title) })
                     }
-                    source("home", "Главная") {}
-                    if (homeSource == "wave") source("wave", "Волна") {}
-                    if (spToken != null) source("spotify_home", "Spotify") { if (spSavedTracks.isEmpty()) loadSpSaved() }
-                    source("queue", "Очередь (${queue.size})") {}
+                    source(
+                        "home", "Главная",
+                        selected = homeSource == "home" || homeSource == "chart" || homeSource == "yt" || homeSource == "likes"
+                    ) {
+                        if (isYandexConnected) loadHomeFeed() else homeError = null
+                    }
+                    source("wave", "Волна", selected = homeSource == "wave") {
+                        if (!isYandexConnected) {
+                            waveError = "Войдите в Яндекс Музыку в Настройках"
+                        } else if (yandexWaveTracks.isEmpty()) {
+                            loadYandexWave()
+                        }
+                    }
+                    source("spotify_home", "Spotify", selected = homeSource == "spotify_home") {
+                        if (spToken == null) {
+                            spotifyHomeError = "Войдите в Spotify в Настройках"
+                        } else if (spSavedTracks.isEmpty()) {
+                            loadSpotifyHome()
+                        }
+                    }
+                    source("queue", "Очередь (${queue.size})", selected = homeSource == "queue") {}
                 }
                 Spacer(Modifier.height(10.dp))
                 if (homeSource == "home") {
@@ -1042,29 +1148,50 @@ private fun UnifiedMusicApp() {
                         tab = 2
                     }
                     LaunchedEffect(yandexApi) {
-                        if (yandexLikedTracks.isEmpty()) loadYandexLiked()
-                        if (yandexChartTracks.isEmpty()) loadYandexChart()
+                        if (isYandexConnected) loadHomeFeed()
                     }
-                    HomeFeed(
-                        api = yandexApi,
-                        liked = yandexLikedTracks,
-                        chart = yandexChartTracks,
-                        onTrack = { playYandexTrack(it) },
-                        modifier = Modifier.weight(1f),
-                        playlists = mixStore.getAll(),
-                        wave = {
-                            if (isYandexConnected) {
-                                WaveHero(waveSetting, onPlay = { startWave() },
-                                    onSetting = { waveSetting = it; startWave() })
+                    if (homeLoading && yandexLikedTracks.isEmpty() && yandexChartTracks.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = Accent)
+                                Spacer(Modifier.height(12.dp))
+                                Text("Загрузка главной…", color = TextSecondary, fontSize = 14.sp)
                             }
-                        },
-                        onFavorites = { openMix(favoritesList(mixStore).id) },
-                        onDownloads = { librarySource = "offline"; tab = 2 },
-                        onChart = { homeSource = "chart"; loadYandexChart() },
-                        onYoutube = { homeSource = "yt"; loadYtExplore() },
-                        onPlaylist = { openMix(it) },
-                        onNewPlaylist = { openMix(mixStore.createPlaylist("").id) }
-                    )
+                        }
+                    } else {
+                        if (homeError != null) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                color = Panel
+                            ) {
+                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(homeError ?: "Ошибка", color = PinkAccent, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { loadHomeFeed(force = true) }) { Text("Повторить", color = Accent) }
+                                }
+                            }
+                        }
+                        HomeFeed(
+                            api = yandexApi,
+                            liked = yandexLikedTracks,
+                            chart = yandexChartTracks,
+                            onTrack = { playYandexTrack(it) },
+                            modifier = Modifier.weight(1f),
+                            playlists = mixStore.getAll(),
+                            wave = {
+                                if (isYandexConnected) {
+                                    WaveHero(waveSetting, onPlay = { startWave() },
+                                        onSetting = { waveSetting = it; startWave() })
+                                }
+                            },
+                            onFavorites = { openMix(favoritesList(mixStore).id) },
+                            onDownloads = { librarySource = "offline"; tab = 2 },
+                            onChart = { homeSource = "chart"; loadYandexChart() },
+                            onYoutube = { homeSource = "yt"; loadYtExplore() },
+                            onPlaylist = { openMix(it) },
+                            onNewPlaylist = { openMix(mixStore.createPlaylist("").id) }
+                        )
+                    }
                 }
             }
 
@@ -1145,6 +1272,50 @@ private fun UnifiedMusicApp() {
             }
 
             if (tab == 0 && homeSource == "home") {
+            } else if (tab == 0 && homeSource == "wave") {
+                YandexTrackList(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    tracks = if (isYandexConnected) yandexWaveTracks else emptyList(),
+                    covers = yandexCovers,
+                    loading = waveLoading,
+                    error = when {
+                        !isYandexConnected -> "Войдите в Яндекс Музыку в Настройках"
+                        else -> waveError
+                    },
+                    emptyMessage = "Волна пока пуста",
+                    currentMediaId = queue.getOrNull(currentIndex)?.mediaId,
+                    isPlaying = playing,
+                    resolvingTrackId = resolvingTrackId,
+                    onRetry = { if (isYandexConnected) loadYandexWave() },
+                    downloadedIds = downloadedTracks.map { it.id }.toSet(),
+                    downloadingTrackId = downloadingTrackId,
+                    onAddToMixClick = { tracksToMerge = listOf(it) },
+                    onLyricsClick = { lyricsTrackDialog = it },
+                    onDownloadClick = { downloadYandexTrack(it) },
+                    onTrackClick = { playYandexTrack(it) }
+                )
+            } else if (tab == 0 && homeSource == "spotify_home") {
+                YandexTrackList(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    tracks = if (spToken != null) spSavedTracks.map { YandexTrack(id = "sp_${it.id}", title = it.title, artist = it.artist, albumId = null, durationMs = it.durationMs, coverUrl = it.coverUrl) } else emptyList(),
+                    covers = yandexCovers,
+                    loading = spotifyHomeLoading,
+                    error = when {
+                        spToken == null -> "Войдите в Spotify в Настройках"
+                        else -> spotifyHomeError
+                    },
+                    emptyMessage = "В Spotify пока нет любимых треков",
+                    currentMediaId = queue.getOrNull(currentIndex)?.mediaId,
+                    isPlaying = playing,
+                    resolvingTrackId = resolvingTrackId,
+                    onRetry = { loadSpotifyHome() },
+                    downloadedIds = downloadedTracks.map { it.id }.toSet(),
+                    downloadingTrackId = downloadingTrackId,
+                    onAddToMixClick = { tracksToMerge = listOf(it) },
+                    onLyricsClick = { lyricsTrackDialog = it },
+                    onDownloadClick = { downloadYandexTrack(it) },
+                    onTrackClick = { playYandexTrack(it) }
+                )
             } else if (tab == 3) {
                 LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
@@ -1270,7 +1441,15 @@ private fun UnifiedMusicApp() {
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954), contentColor = Color.Black)
                             ) { Text(if (spToken != null) "Переподключить" else "Войти в Spotify", fontWeight = FontWeight.Bold) }
                             if (spToken != null) {
-                                TextButton(onClick = { spStore.clear(); spToken = null; spSavedTracks = emptyList(); spPlaylists = emptyList() }, modifier = Modifier.fillMaxWidth()) {
+                                TextButton(onClick = {
+                                    spStore.clear()
+                                    spToken = null
+                                    spSavedTracks = emptyList()
+                                    spPlaylists = emptyList()
+                                    spotifyHomeError = null
+                                    spotifyHomeRequestId++
+                                    spotifyHomeLoading = false
+                                }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Выйти", color = PinkAccent, fontSize = 13.sp)
                                 }
                             }
