@@ -166,35 +166,48 @@ class YandexMusicApi(
         }
 
     var waveSetting: String? = null
+    private var waveSessionId: String? = null
 
     suspend fun fetchMyWaveTracks(queueLastTrackId: String? = null): List<YandexTrack> =
         withContext(Dispatchers.IO) {
             val cleanId = queueLastTrackId?.substringAfter(":")?.substringBefore(":")
-            val qParam = if (!cleanId.isNullOrBlank()) "&queue=${URLEncoder.encode(cleanId, "UTF-8")}" else ""
-            val st = waveSetting?.let { URLEncoder.encode(it, "UTF-8") }
-            val endpoints = buildList {
-                if (st != null) add("$BASE_URL/rotor/station/$st/tracks?settings2=true$qParam")
-                add("$BASE_URL/rotor/station/user:onyourwave/tracks?settings2=true$qParam")
-                add("$BASE_URL/rotor/station/personal:tracks?settings2=true$qParam")
-                add("$BASE_URL/feed")
-            }
-            for (url in endpoints) {
-                val parsed = runCatching {
-                    val result = JSONObject(getWithClientHeader(url)).optJSONObject("result") ?: return@runCatching emptyList()
-                    val seq = result.optJSONArray("sequence")
-                    if (seq != null) (0 until seq.length()).mapNotNull { i -> seq.optJSONObject(i)?.optJSONObject("track")?.let { parseTrack(it) } }
-                    else {
-                        val days = result.optJSONArray("days") ?: return@runCatching emptyList()
-                        (0 until days.length()).flatMap { d ->
-                            val tr = days.optJSONObject(d)?.optJSONArray("tracksToPlay") ?: return@flatMap emptyList()
-                            (0 until tr.length()).mapNotNull { i -> parseTrack(tr.optJSONObject(i)) }
-                        }
-                    }
-                }.getOrDefault(emptyList())
-                if (parsed.isNotEmpty()) return@withContext parsed
-            }
-            fetchChartTracks(30)
+            val sessionTracks = runCatching {
+                val sid = waveSessionId
+                val res = if (cleanId.isNullOrBlank() || sid.isNullOrBlank()) {
+                    val seeds = org.json.JSONArray().put("user:onyourwave")
+                    waveSetting?.let { seeds.put(it) }
+                    postJson("$BASE_URL/rotor/session/new", JSONObject().put("seeds", seeds).put("includeTracksInResponse", true))
+                } else {
+                    postJson("$BASE_URL/rotor/session/$sid/tracks", JSONObject().put("queue", org.json.JSONArray().put(cleanId)))
+                }
+                res.optString("radioSessionId").takeIf { it.isNotBlank() }?.let { waveSessionId = it }
+                parseWaveSequence(res)
+            }.getOrDefault(emptyList())
+            if (sessionTracks.isNotEmpty()) return@withContext sessionTracks
+
+            val qParam = if (!cleanId.isNullOrBlank()) "&queue=$cleanId" else ""
+            val station = waveSetting ?: "user:onyourwave"
+            val res = JSONObject(get("$BASE_URL/rotor/station/$station/tracks?settings2=true$qParam")).getJSONObject("result")
+            parseWaveSequence(res).ifEmpty { throw IllegalStateException("Не удалось загрузить треки Моей волны") }
         }
+
+    private fun parseWaveSequence(result: JSONObject): List<YandexTrack> {
+        val seq = result.optJSONArray("sequence") ?: return emptyList()
+        return (0 until seq.length()).mapNotNull { i -> seq.optJSONObject(i)?.optJSONObject("track")?.let { parseTrack(it) } }
+    }
+
+    private fun postJson(urlString: String, body: JSONObject): JSONObject {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; doOutput = true; connectTimeout = 20_000; readTimeout = 20_000
+            setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept-Language", "ru")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
+        }
+        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        return JSONObject(readResponse(conn)).getJSONObject("result")
+    }
 
     suspend fun fetchSimilar(trackId: String): List<YandexTrack> = withContext(Dispatchers.IO) {
         val json = JSONObject(getWithClientHeader("$BASE_URL/tracks/$trackId/similar"))
