@@ -1,5 +1,6 @@
 package com.anyclaw.unifiedmusic.data.auth
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
@@ -136,5 +137,11 @@ class YandexDeviceAuth(
 
     private fun onMain(block: () -> Unit) {
         mainHandler.post(block)
+    }
+
+    /** Clear cached Yandex OAuth token from the secure token store. */
+    fun clearCache(context: Context) {
+        val store = YandexTokenStore(context)
+        store.clear()
     }
 }
