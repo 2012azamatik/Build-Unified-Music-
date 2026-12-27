@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anyclaw.unifiedmusic.data.auth.YandexDeviceAuth
 
-private const val YANDEX_CLIENT_ID = "90816e153f034c5aadf6b885050be22e"
+private const val YANDEX_CLIENT_ID = "23cabbbdc6cd418abb4b39c32c41195d"
 
 @Composable
 fun YandexAuthDialog(

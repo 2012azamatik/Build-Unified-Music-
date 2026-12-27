@@ -1,6 +1,9 @@
 import express from "express";
 import cors from "cors";
 
+const YANDEX_MUSIC_CLIENT_ID = "23cabbbdc6cd418abb4b39c32c41195d";
+const YANDEX_MUSIC_CLIENT_SECRET = "53bc75238f0c4d08a358aa337200c863";
+
 const app = express();
 
 app.use(cors());
@@ -25,15 +28,20 @@ app.post("/token", async (req, res) => {
 
     const form = new URLSearchParams();
 
+    const envClientId = String(process.env.YANDEX_CLIENT_ID || "").trim();
+    const envClientSecret = String(process.env.YANDEX_CLIENT_SECRET || "").trim();
+    const useEnvMusicCreds =
+      envClientId === YANDEX_MUSIC_CLIENT_ID && envClientSecret.length > 0;
+
     form.set("grant_type", "device_code");
     form.set("code", deviceCode);
     form.set(
       "client_id",
-      process.env.YANDEX_CLIENT_ID
+      YANDEX_MUSIC_CLIENT_ID
     );
     form.set(
       "client_secret",
-      process.env.YANDEX_CLIENT_SECRET
+      useEnvMusicCreds ? envClientSecret : YANDEX_MUSIC_CLIENT_SECRET
     );
 
     const response = await fetch(

@@ -55,10 +55,20 @@ class YandexMusicApi(token: String) {
     suspend fun fetchAccountStatus(): YandexAccountStatus = withContext(Dispatchers.IO) {
         cachedStatus?.let { return@withContext it }
 
+        if (token.isBlank()) {
+            throw IllegalStateException(
+                "$PROFILE_ERROR\nOAuth-токен пустой: заголовок Authorization не передан (token.length=0)"
+            )
+        }
+        android.util.Log.d("YandexMusicApi", "fetchAccountStatus: token.length=${token.length}, auth=OAuth <hidden>")
+
         val response = try {
             get("$BASE_URL/account/status")
         } catch (e: Exception) {
-            throw IllegalStateException("$PROFILE_ERROR\n${e.message ?: e.javaClass.simpleName}", e)
+            throw IllegalStateException(
+                "$PROFILE_ERROR\ntoken.length=${token.length}; ${e.message ?: e.javaClass.simpleName}",
+                e
+            )
         }
 
         val root = try {
@@ -75,10 +85,12 @@ class YandexMusicApi(token: String) {
         if (uid <= 0L) {
             val details = buildString {
                 append("HTTP 200, uid отсутствует в result.account")
+                append("; Authorization=OAuth <hidden>, token.length=${token.length}")
                 root.optString("error").takeIf { it.isNotBlank() && it != "null" }?.let { append("; error=$it") }
                 root.optString("message").takeIf { it.isNotBlank() && it != "null" }?.let { append("; message=$it") }
                 append("; ответ: ${response.take(250)}")
             }
+            android.util.Log.w("YandexMusicApi", "Profile uid missing: token.length=${token.length}, response=${response.take(250)}")
             throw IllegalStateException("$PROFILE_ERROR\n$details")
         }
         val login = account?.optString("login")?.takeIf { it.isNotBlank() && it != "null" }
