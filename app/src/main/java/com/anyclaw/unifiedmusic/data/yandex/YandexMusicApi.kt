@@ -224,41 +224,67 @@ class YandexMusicApi(token: String) {
 
     suspend fun fetchMyWaveTracks(queueLastTrackId: String? = null): List<YandexTrack> =
         withContext(Dispatchers.IO) {
-            val cleanId = queueLastTrackId?.substringAfter(":")?.substringBefore(":")
-            val qParam = if (!cleanId.isNullOrBlank()) "&queue=$cleanId" else ""
-            val uid = runCatching { fetchAccountUid() }.getOrNull()
-
-            val bySession = runCatching {
-                val sid = waveSessionId
-                val res = if (cleanId.isNullOrBlank() || sid.isNullOrBlank()) {
-                    val seeds = org.json.JSONArray().put("user:onyourwave")
-                    waveSetting?.let { seeds.put(it) }
-                    postWaveJson("$BASE_URL/rotor/session/new", JSONObject().put("seeds", seeds).put("includeTracksInResponse", true))
-                } else {
-                    postWaveJson("$BASE_URL/rotor/session/$sid/tracks", JSONObject().put("queue", org.json.JSONArray().put(cleanId)))
-                }
-                res.optString("radioSessionId").takeIf { it.isNotBlank() }?.let { waveSessionId = it }
-                parseWaveSequence(res)
-            }.getOrDefault(emptyList())
-            if (bySession.isNotEmpty()) return@withContext bySession
-
-            val station = if (uid != null) "user:$uid" else "user:onyourwave"
-            val byStation = runCatching {
-                val res = JSONObject(getWave("$BASE_URL/rotor/station/$station/tracks?settings2=true$qParam")).getJSONObject("result")
-                parseWaveSequence(res)
-            }.getOrDefault(emptyList())
-            if (byStation.isNotEmpty()) return@withContext byStation
-
-            val blocks = JSONObject(getWave("$BASE_URL/landing3/blocks?blocks=personalplaylists")).optJSONObject("result")?.optJSONArray("blocks")
-            val entities = blocks?.optJSONObject(0)?.optJSONArray("entities")
-            val plData = entities?.optJSONObject(0)?.optJSONObject("data")?.optJSONObject("data")
-            val pUid = plData?.optLong("uid") ?: 0L
-            val pKind = plData?.optInt("kind") ?: 0
-            if (pUid > 0L && pKind > 0) {
-                val plTracks = fetchPlaylistTracks(pKind, pUid)
-                if (plTracks.isNotEmpty()) return@withContext plTracks
+            if (token.isBlank()) {
+                throw IllegalStateException(
+                    "Ошибка Моей волны: OAuth-токен пустой, войдите в Яндекс Музыку заново в Настройках (token.length=0)"
+                )
             }
-            throw IllegalStateException("Войдите в Яндекс Музыку заново в Настройках")
+            val cleanId = queueLastTrackId?.substringAfter(":")?.substringBefore(":")?.takeIf { it.isNotBlank() }
+            val qParam = if (cleanId != null) "&queue=${URLEncoder.encode(cleanId, "UTF-8")}" else ""
+            android.util.Log.d(
+                "YandexMusicApi",
+                "fetchMyWaveTracks: token.length=${token.length}, append=${cleanId != null}, setting=${waveSetting ?: "none"}"
+            )
+            val errors = mutableListOf<String>()
+
+            // 1. Догрузка следующей порции в уже открытой персональной сессии
+            val sid = waveSessionId
+            if (cleanId != null && !sid.isNullOrBlank()) {
+                try {
+                    val res = postWaveJson(
+                        "$BASE_URL/rotor/session/$sid/tracks",
+                        JSONObject().put("queue", org.json.JSONArray().put(cleanId))
+                    )
+                    parseWaveSequence(res).takeIf { it.isNotEmpty() }?.let { return@withContext it }
+                    errors += "rotor/session/$sid/tracks: пустая последовательность"
+                } catch (e: Exception) {
+                    errors += "rotor/session/$sid/tracks: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+
+            // 2. Новая персональная сессия «Моей волны» (при старте, а не при догрузке)
+            if (cleanId == null) {
+                waveSessionId = null
+                try {
+                    val seeds = org.json.JSONArray().put("user:onyourwave")
+                    waveSetting?.takeIf { it.isNotBlank() }?.let { seeds.put(it) }
+                    val res = postWaveJson(
+                        "$BASE_URL/rotor/session/new",
+                        JSONObject().put("seeds", seeds).put("includeTracksInResponse", true)
+                    )
+                    res.optString("radioSessionId").takeIf { it.isNotBlank() }?.let { waveSessionId = it }
+                    parseWaveSequence(res).takeIf { it.isNotEmpty() }?.let { return@withContext it }
+                    errors += "rotor/session/new: пустая последовательность"
+                } catch (e: Exception) {
+                    errors += "rotor/session/new: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+
+            // 3. Прямой запрос к персональной станции user:onyourwave
+            try {
+                val body = getWave("$BASE_URL/rotor/station/user:onyourwave/tracks?settings2=true$qParam")
+                val res = JSONObject(body).optJSONObject("result") ?: JSONObject()
+                parseWaveSequence(res).takeIf { it.isNotEmpty() }?.let { return@withContext it }
+                errors += "rotor/station/user:onyourwave/tracks: пустая последовательность"
+            } catch (e: Exception) {
+                errors += "rotor/station/user:onyourwave/tracks: ${e.message ?: e.javaClass.simpleName}"
+            }
+
+            // Никаких подмен на чарт/плейлисты: показываем реальную причину ошибки
+            throw IllegalStateException(
+                "Не удалось загрузить персональную Мою волну (token.length=${token.length}).\n" +
+                    errors.joinToString("\n")
+            )
         }
 
     private fun postWaveJson(urlString: String, body: JSONObject): JSONObject {

@@ -284,7 +284,11 @@ private fun UnifiedMusicApp() {
             val lastId = if (append) yandexWaveTracks.lastOrNull()?.id else null
             runCatching { api.fetchMyWaveTracks(lastId) }
                 .onSuccess { fresh ->
-                    yandexWaveTracks = if (append) (yandexWaveTracks + fresh).distinctBy { it.id } else fresh
+                    if (fresh.isEmpty() && !append) {
+                        yandexError = "Моя волна не вернула треки"
+                    } else {
+                        yandexWaveTracks = if (append) (yandexWaveTracks + fresh).distinctBy { it.id } else fresh
+                    }
                 }
                 .onFailure { if (!append) yandexError = it.message ?: "Ошибка Моей волны" }
             if (!append) yandexLoading = false
@@ -903,6 +907,10 @@ private fun UnifiedMusicApp() {
             onSuccess = { token ->
                 yandexTokenStore.save(token)
                 yandexToken = token
+                yandexWaveTracks = emptyList()
+                yandexChartTracks = emptyList()
+                yandexLikedTracks = emptyList()
+                yandexError = null
                 lastStreamDiagnostic = null
                 showYandexAuthDialog = false
             }
@@ -1003,9 +1011,11 @@ private fun UnifiedMusicApp() {
                     }
                 }
                 fun startWave() {
+                    val api = yandexApi ?: return
                     homeSource = "wave"
-                    yandexApi?.waveSetting = waveSetting
+                    api.waveSetting = waveSetting
                     yandexWaveTracks = emptyList()
+                    yandexError = null
                     waveAutoPlay = true
                     loadYandexWave()
                 }
@@ -1535,6 +1545,7 @@ private fun UnifiedMusicApp() {
                     tab == 1 && query.trim().length < 2 -> "Введите название трека или исполнителя"
                     tab == 1 -> "В Яндекс Музыке ничего не найдено"
                     tab == 0 && homeSource == "chart" -> "Чарт пока пуст"
+                    tab == 0 && homeSource == "wave" -> "Волна пока пуста"
                     else -> "В «Мне нравится» пока нет треков"
                 }
                 YandexTrackList(
