@@ -170,6 +170,7 @@ class YandexMusicApi(
 
     suspend fun fetchMyWaveTracks(queueLastTrackId: String? = null): List<YandexTrack> =
         withContext(Dispatchers.IO) {
+            val uid = fetchAccountUid()
             val cleanId = queueLastTrackId?.substringAfter(":")?.substringBefore(":")
             val qParam = if (!cleanId.isNullOrBlank()) "&queue=$cleanId" else ""
             if (waveSetting != null) {
@@ -177,13 +178,36 @@ class YandexMusicApi(
                     val parts = waveSetting!!.split(":")
                     if (parts.size == 2) {
                         val key = parts[0].removePrefix("setting").replaceFirstChar { it.lowercase() }
-                        postJson("$BASE_URL/rotor/station/user:onyourwave/settings2", JSONObject().put(key, parts[1]))
+                        postJson("$BASE_URL/rotor/station/user:$uid/settings2", JSONObject().put(key, parts[1]))
                     }
                 }
             }
-            val res = JSONObject(get("$BASE_URL/rotor/station/user:onyourwave/tracks?settings2=true$qParam")).getJSONObject("result")
-            parseWaveSequence(res).ifEmpty { throw IllegalStateException("Волна не вернула треки") }
+            val urls = listOf(
+                "$BASE_URL/rotor/station/user:$uid/tracks?settings2=true$qParam",
+                "$BASE_URL/rotor/station/user:onyourwave/tracks?settings2=true$qParam"
+            )
+            var lastErr: Exception? = null
+            for (u in urls) {
+                try {
+                    val res = JSONObject(getWave(u)).getJSONObject("result")
+                    val list = parseWaveSequence(res)
+                    if (list.isNotEmpty()) return@withContext list
+                } catch (e: Exception) { lastErr = e }
+            }
+            throw lastErr ?: IllegalStateException("Моя волна не вернула треки")
         }
+
+    private fun getWave(urlString: String): String {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"; connectTimeout = 20_000; readTimeout = 20_000
+            setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept-Language", "ru")
+            setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
+            setRequestProperty("X-Yandex-Music-Device", "os=Android; os_version=14; manufacturer=Samsung; model=SM-S918B; clid=0; device_id=unifiedmusic_android; uuid=0123456789abcdef0123456789abcdef")
+        }
+        return readResponse(conn)
+    }
 
     private fun parseWaveSequence(result: JSONObject): List<YandexTrack> {
         val seq = result.optJSONArray("sequence") ?: return emptyList()
