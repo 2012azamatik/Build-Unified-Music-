@@ -193,6 +193,10 @@ class PlaybackService : MediaSessionService() {
         runCatching {
             val root = JSONObject(raw)
             val itemsArray = root.optJSONArray("items") ?: return
+            if (raw.contains("nyan.mp3") || raw.contains("googlevideo.com")) {
+                prefs.edit().remove(KEY_STATE).apply()
+                return
+            }
             val items = mutableListOf<MediaItem>()
 
             for (i in 0 until itemsArray.length()) {

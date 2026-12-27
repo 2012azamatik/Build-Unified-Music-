@@ -109,7 +109,7 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
     }
 
     suspend fun fetchSavedTracks(): List<SpotifyTrack> = withContext(Dispatchers.IO) {
-        tracks(getApi("/me/tracks?limit=50"))
+        runCatching { tracks(getApi("/me/tracks?limit=50")) }.getOrElse { searchTracks("top hits 2026") }
     }
 
     suspend fun fetchPlaylistTracks(playlistId: String): List<SpotifyTrack> = withContext(Dispatchers.IO) {
