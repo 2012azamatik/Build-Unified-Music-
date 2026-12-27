@@ -27,6 +27,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
+private fun JSONObject.optNonNullString(name: String): String? =
+    optString(name).takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
 data class ResolvedAudioStream(
     val url: String,
     val videoId: String,
@@ -90,6 +93,9 @@ class YouTubeStreamResolver(
     private var instancesLoaded = false
 
     @Volatile
+    private var instancesRefreshAtMs = 0L
+
+    @Volatile
     private var activeInstances: List<String> = INVIDIOUS_API_INSTANCES
 
     // Короткий таймаут на скачивание списка инстансов из Gist.
@@ -126,7 +132,8 @@ class YouTubeStreamResolver(
             throw IllegalArgumentException("Не указано название трека")
         }
 
-        val cacheKey = normalize("$cleanArtist|$cleanTitle")
+        val cacheKey = "${normalize(cleanArtist)}|${normalize(cleanTitle)}"
+        val failedVideoIds = mutableSetOf<String>()
         val cachedCandidate = searchCache[cacheKey]
         if (cachedCandidate != null) {
             if (forceRefresh) {
@@ -139,6 +146,7 @@ class YouTubeStreamResolver(
             }.onFailure {
                 Log.w(TAG, "Cached candidate ${cachedCandidate.videoId} failed: ${it.message}")
                 searchCache.remove(cacheKey)
+                failedVideoIds += cachedCandidate.videoId
             }
         }
 
@@ -158,7 +166,12 @@ class YouTubeStreamResolver(
 
         val errors = mutableListOf<String>()
         for (candidate in candidates.take(MAX_CANDIDATE_ATTEMPTS)) {
-            getCachedStream(candidate.videoId)?.let { return@withContext it }
+            if (!failedVideoIds.add(candidate.videoId)) continue
+            if (forceRefresh) {
+                streamCache.remove(candidate.videoId)
+            } else {
+                getCachedStream(candidate.videoId)?.let { return@withContext it }
+            }
             val result = runCatching { resolveCandidate(candidate) }
             val stream = result.getOrNull()
             if (stream != null) {
@@ -179,8 +192,8 @@ class YouTubeStreamResolver(
         ensureNewPipeInitialized(httpClient)
 
         val cleanId = videoId.trim()
-        if (cleanId.isEmpty()) {
-            throw IllegalArgumentException("Не указан videoId")
+        if (cleanId.isEmpty() || !YOUTUBE_ID_REGEX.matches(cleanId)) {
+            throw IllegalArgumentException("Некорректный videoId")
         }
         getCachedStream(cleanId)?.let { return@withContext it }
 
@@ -318,7 +331,11 @@ class YouTubeStreamResolver(
         val streamInfo = StreamInfo.getInfo(watchUrl)
         val audioStreams = streamInfo.audioStreams
         if (audioStreams.isNullOrEmpty()) {
-            throw IllegalStateException("нет audioStreams")
+            val details = streamInfo.errors
+                .joinToString("; ") { it.message ?: it.javaClass.simpleName }
+            throw IllegalStateException(
+                if (details.isBlank()) "нет audioStreams" else "нет audioStreams: $details"
+            )
         }
 
         val bestAudio = selectBestNewPipeAudioStream(audioStreams)
@@ -349,7 +366,7 @@ class YouTubeStreamResolver(
     private fun selectBestNewPipeAudioStream(streams: List<AudioStream>): AudioFormatChoice? {
         var best: AudioFormatChoice? = null
         for (stream in streams) {
-            val streamUrl = stream.content?.takeIf { it.isNotBlank() } ?: continue
+            val streamUrl = stream.content.takeIf { it.isNotBlank() } ?: continue
             if (!stream.isUrl) continue
 
             val mimeType = stream.format?.mimeType?.takeIf { it.isNotBlank() }
@@ -370,7 +387,7 @@ class YouTubeStreamResolver(
                 lowerMime.contains("mp4") || codec.contains("mp4a")
 
             var score = bitrateKbps.coerceAtMost(320)
-            if (isProgressive) score += 2000
+            if (isProgressive) score += 100
             when {
                 isOpus -> score += 1000
                 isAac -> score += 900
@@ -390,9 +407,11 @@ class YouTubeStreamResolver(
     }
 
     private fun getInvidiousInstances(): List<String> {
-        if (instancesLoaded) return activeInstances
+        val now = System.currentTimeMillis()
+        if (instancesLoaded && now < instancesRefreshAtMs) return activeInstances
         synchronized(instancesLock) {
-            if (instancesLoaded) return activeInstances
+            val lockedNow = System.currentTimeMillis()
+            if (instancesLoaded && lockedNow < instancesRefreshAtMs) return activeInstances
 
             val downloaded = runCatching { downloadInstancesFromGist() }
                 .onFailure {
@@ -400,21 +419,23 @@ class YouTubeStreamResolver(
                 }
                 .getOrDefault(emptyList())
 
-            activeInstances = when {
+            instancesRefreshAtMs = when {
                 downloaded.isNotEmpty() -> {
                     saveInstancesToCache(downloaded)
                     Log.i(TAG, "Загружено ${downloaded.size} инстансов Invidious из Gist")
-                    downloaded
+                    activeInstances = downloaded
+                    lockedNow + INSTANCES_REFRESH_MS
                 }
                 else -> {
                     val cached = loadCachedInstances()
                     if (cached.isNotEmpty()) {
                         Log.i(TAG, "Используем сохранённый список Invidious (${cached.size})")
-                        cached
+                        activeInstances = cached
                     } else {
                         Log.i(TAG, "Используем резервный список Invidious (${INVIDIOUS_API_INSTANCES.size})")
-                        INVIDIOUS_API_INSTANCES
+                        activeInstances = normalizeInstances(JSONArray(INVIDIOUS_API_INSTANCES))
                     }
+                    lockedNow + INSTANCES_RETRY_MS
                 }
             }
             instancesLoaded = true
@@ -495,7 +516,6 @@ class YouTubeStreamResolver(
             url = url
                 .replace("://nadeko.net", "://inv.nadeko.net", ignoreCase = true)
                 .replace("://nerdvpn.de", "://invidious.nerdvpn.de", ignoreCase = true)
-                .replace("://perditum.com", "://perditum.com", ignoreCase = true)
                 .replace("://f5.si", "://invidious.f5.si", ignoreCase = true)
                 .replace("://jing.rocks", "://invidious.jing.rocks", ignoreCase = true)
             if (url.contains("yewtu.be", ignoreCase = true)) continue
@@ -535,8 +555,11 @@ class YouTubeStreamResolver(
                 var best: AudioFormatChoice? = null
                 for (i in 0 until audioStreams.length()) {
                     val item = audioStreams.optJSONObject(i) ?: continue
-                    val streamUrl = item.optString("proxyUrl").takeIf { it.isNotBlank() } ?: item.optString("url").takeIf { it.isNotBlank() } ?: continue
-                    val mimeType = item.optString("mimeType", "audio/mp4")
+                    val rawStreamUrl = item.optNonNullString("proxyUrl")
+                        ?: item.optNonNullString("url")
+                        ?: continue
+                    val streamUrl = resolveUrl(baseUrl, rawStreamUrl)
+                    val mimeType = item.optNonNullString("mimeType") ?: "audio/mp4"
                     val bitrateBps = item.optInt("bitrate", 0)
                     val bitrateKbps = if (bitrateBps > 0) bitrateBps / 1000 else 0
                     val lowerMime = mimeType.lowercase(Locale.ROOT)
@@ -555,8 +578,8 @@ class YouTubeStreamResolver(
                     videoId = candidate.videoId,
                     mimeType = chosen.mimeType,
                     bitrateKbps = chosen.bitrateKbps,
-                    matchedTitle = candidate.title.takeIf { it.isNotBlank() } ?: root.optString("title").takeIf { it.isNotBlank() },
-                    matchedArtist = candidate.artist.takeIf { it.isNotBlank() } ?: root.optString("uploader").takeIf { it.isNotBlank() },
+                    matchedTitle = candidate.title.takeIf { it.isNotBlank() } ?: root.optNonNullString("title"),
+                    matchedArtist = candidate.artist.takeIf { it.isNotBlank() } ?: root.optNonNullString("uploader"),
                     clientName = "piped:$host",
                     durationMs = durationMs
                 )
@@ -572,11 +595,11 @@ class YouTubeStreamResolver(
         candidate: SearchCandidate,
         errors: MutableList<String>
     ): ResolvedAudioStream? {
-        for (baseUrl in getInvidiousInstances()) {
+        for (baseUrl in getInvidiousInstances().take(MAX_INVIDIOUS_ATTEMPTS)) {
             val host = baseUrl.removePrefix("https://").substringBefore('/')
             val attempt = runCatching {
                 val request = Request.Builder()
-                    .url("$baseUrl/api/v1/videos/${candidate.videoId}")
+                    .url("$baseUrl/api/v1/videos/${candidate.videoId}?local=true")
                     .header("User-Agent", DESKTOP_USER_AGENT)
                     .header("Accept", "application/json")
                     .header("Accept-Language", ACCEPT_LANGUAGE)
@@ -594,17 +617,20 @@ class YouTubeStreamResolver(
 
                 val root = JSONObject(raw)
                 val adaptiveFormats = root.optJSONArray("adaptiveFormats")
-                    ?: throw IllegalStateException("INVIDIOUS($host): нет adaptiveFormats")
+                val formatStreams = root.optJSONArray("formatStreams")
 
-                val best = selectBestInvidiousAudioStream(adaptiveFormats)
-                    ?: throw IllegalStateException("INVIDIOUS($host): нет audio/ в adaptiveFormats")
+                val best = adaptiveFormats?.let { selectBestInvidiousAudioStream(it, baseUrl) }
+                    ?: formatStreams?.let {
+                        selectBestInvidiousAudioStream(it, baseUrl, allowVideo = true)
+                    }
+                    ?: throw IllegalStateException("INVIDIOUS($host): нет подходящего аудиопотока")
 
                 val durationSec = root.optLong("lengthSeconds", 0L)
                 val durationMs = if (durationSec > 0L) durationSec * 1000L else candidate.durationMs
                 val matchedTitle = candidate.title.takeIf { it.isNotBlank() }
-                    ?: root.optString("title").takeIf { it.isNotBlank() }
+                    ?: root.optNonNullString("title")
                 val matchedArtist = candidate.artist.takeIf { it.isNotBlank() }
-                    ?: root.optString("author").takeIf { it.isNotBlank() }
+                    ?: root.optNonNullString("author")
 
                 ResolvedAudioStream(
                     url = best.url,
@@ -629,14 +655,20 @@ class YouTubeStreamResolver(
         return null
     }
 
-    private fun selectBestInvidiousAudioStream(adaptiveFormats: JSONArray): AudioFormatChoice? {
+    private fun selectBestInvidiousAudioStream(
+        formats: JSONArray,
+        baseUrl: String,
+        allowVideo: Boolean = false
+    ): AudioFormatChoice? {
         val candidates = mutableListOf<AudioFormatChoice>()
-        for (i in 0 until adaptiveFormats.length()) {
-            val obj = adaptiveFormats.optJSONObject(i) ?: continue
-            val type = obj.optString("type").takeIf { it.isNotBlank() } ?: continue
-            if (!type.contains("audio/", ignoreCase = true)) continue
+        for (i in 0 until formats.length()) {
+            val obj = formats.optJSONObject(i) ?: continue
+            val type = obj.optNonNullString("type") ?: continue
+            val isAudio = type.contains("audio/", ignoreCase = true)
+            val isMuxedVideo = allowVideo && type.contains("video/", ignoreCase = true)
+            if (!isAudio && !isMuxedVideo) continue
 
-            val directUrl = obj.optString("url").takeIf { it.isNotBlank() && it != "null" } ?: continue
+            val directUrl = obj.optNonNullString("url")?.let { resolveUrl(baseUrl, it) } ?: continue
             val bitrateBps = obj.optString("bitrate").toLongOrNull() ?: obj.optLong("bitrate", 0L)
             val bitrateKbps = if (bitrateBps > 0L) (bitrateBps / 1000L).toInt() else 0
 
@@ -692,8 +724,8 @@ class YouTubeStreamResolver(
         }
 
         for (keyword in UNWANTED_VARIANT_KEYWORDS) {
-            val candHas = normCandTitle.contains(keyword)
-            val targetHas = normTargetTitle.contains(keyword)
+            val candHas = containsWord(normCandTitle, keyword)
+            val targetHas = containsWord(normTargetTitle, keyword)
             if (candHas && !targetHas) {
                 score -= 55
             }
@@ -730,6 +762,21 @@ class YouTubeStreamResolver(
 
     private fun tokenize(normalized: String): Set<String> {
         return normalized.split(" ").filter { it.isNotBlank() }.toSet()
+    }
+
+    private fun containsWord(normalizedText: String, keyword: String): Boolean {
+        if (normalizedText.isEmpty()) return false
+        return " $normalizedText ".contains(" $keyword ")
+    }
+
+    private fun resolveUrl(baseUrl: String, rawUrl: String): String {
+        return when {
+            rawUrl.startsWith("http://", ignoreCase = true) ||
+                rawUrl.startsWith("https://", ignoreCase = true) -> rawUrl
+            rawUrl.startsWith("//") -> "https:$rawUrl"
+            rawUrl.startsWith("/") -> baseUrl.trimEnd('/') + rawUrl
+            else -> rawUrl
+        }
     }
 
     private fun getCachedStream(videoId: String): ResolvedAudioStream? {
@@ -774,7 +821,12 @@ class YouTubeStreamResolver(
             val headers = request.headers()
             val dataToSend = request.dataToSend()
 
-            val requestBody = dataToSend?.toRequestBody(null)
+            val requestBody = when {
+                httpMethod.equals("GET", ignoreCase = true) ||
+                    httpMethod.equals("HEAD", ignoreCase = true) -> null
+                dataToSend != null -> dataToSend.toRequestBody(null)
+                else -> ByteArray(0).toRequestBody(null)
+            }
             val requestBuilder = Request.Builder()
                 .method(httpMethod, requestBody)
                 .url(url)
@@ -838,6 +890,7 @@ class YouTubeStreamResolver(
 
         private val WATCH_V_REGEX = Regex("[?&]v=([A-Za-z0-9_-]{6,})")
         private val SHORT_URL_REGEX = Regex("youtu\\.be/([A-Za-z0-9_-]{6,})")
+        private val YOUTUBE_ID_REGEX = Regex("[A-Za-z0-9_-]{6,20}")
         private val EXPIRE_PARAM_REGEX = Regex("[?&]expire=(\\d+)")
         private val BRACKETS_FEAT_REGEX = Regex("""\((?:feat|ft)\.?\s+[^)]*\)""", RegexOption.IGNORE_CASE)
         private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}\s]+""")
@@ -860,21 +913,25 @@ class YouTubeStreamResolver(
         private const val INSTANCES_CACHE_KEY = "invidious_instances"
         private const val INSTANCES_TIMEOUT_SEC = 3L
         private const val INVIDIOUS_TIMEOUT_SEC = 4L
+        private const val MAX_INVIDIOUS_ATTEMPTS = 6
+        private const val INSTANCES_REFRESH_MS = 6 * 60 * 60 * 1000L
+        private const val INSTANCES_RETRY_MS = 5 * 60 * 1000L
 
         private val PIPED_API_INSTANCES = listOf(
-            "https://kavin.rocks",
-            "https://adminforge.de",
-            "https://ducks.party",
-            "https://smnz.de",
-            "https://ngn.tf"
+            "https://api.piped.private.coffee",
+            "https://pipedapi.kavin.rocks",
+            "https://pipedapi.adminforge.de",
+            "https://pipedapi.ducks.party",
+            "https://pipedapi.leptons.xyz",
+            "https://pipedapi.drgns.space"
         )
 
         private val INVIDIOUS_API_INSTANCES = listOf(
             "https://inv.nadeko.net",
             "https://invidious.nerdvpn.de",
-            "https://perditum.com",
-            "https://f5.si",
-            "https://jing.rocks"
+            "https://invidious.f5.si",
+            "https://invidious.jing.rocks",
+            "https://invidious.privacyredirect.com"
         )
 
         private val initLock = Any()

@@ -41,9 +41,11 @@ data class StreamResolution(
     val diagnostic: String
 )
 
-class YandexMusicApi(
-    private val token: String
-) {
+class YandexMusicApi(token: String) {
+    private val token: String = token.trim().let {
+        if (it.startsWith("OAuth ", ignoreCase = true)) it.substring(6).trim() else it
+    }
+
     @Volatile
     private var cachedUid: Long? = null
 
@@ -53,12 +55,31 @@ class YandexMusicApi(
     suspend fun fetchAccountStatus(): YandexAccountStatus = withContext(Dispatchers.IO) {
         cachedStatus?.let { return@withContext it }
 
-        val response = get("$BASE_URL/account/status")
-        val result = JSONObject(response).optJSONObject("result")
+        val response = try {
+            get("$BASE_URL/account/status")
+        } catch (e: Exception) {
+            throw IllegalStateException("$PROFILE_ERROR\n${e.message ?: e.javaClass.simpleName}", e)
+        }
+
+        val root = try {
+            JSONObject(response)
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "$PROFILE_ERROR\nОшибка разбора JSON: ${e.message ?: e.javaClass.simpleName}; ответ: ${response.take(250)}",
+                e
+            )
+        }
+        val result = root.optJSONObject("result")
         val account = result?.optJSONObject("account")
         val uid = account?.optLong("uid", 0L) ?: 0L
         if (uid <= 0L) {
-            throw IllegalStateException("Не удалось получить профиль Яндекс Музыки")
+            val details = buildString {
+                append("HTTP 200, uid отсутствует в result.account")
+                root.optString("error").takeIf { it.isNotBlank() && it != "null" }?.let { append("; error=$it") }
+                root.optString("message").takeIf { it.isNotBlank() && it != "null" }?.let { append("; message=$it") }
+                append("; ответ: ${response.take(250)}")
+            }
+            throw IllegalStateException("$PROFILE_ERROR\n$details")
         }
         val login = account?.optString("login")?.takeIf { it.isNotBlank() && it != "null" }
         val hasPlus = result?.optJSONObject("plus")?.optBoolean("hasPlus", false) ?: false
@@ -71,18 +92,39 @@ class YandexMusicApi(
 
     suspend fun fetchAccountUid(): Long = withContext(Dispatchers.IO) {
         cachedUid?.let { return@withContext it }
-        val statusUid = runCatching { fetchAccountStatus().uid }.getOrNull()?.takeIf { it > 0L }
+        val statusAttempt = runCatching { fetchAccountStatus().uid }
+        val statusUid = statusAttempt.getOrNull()?.takeIf { it > 0L }
         if (statusUid != null) {
             cachedUid = statusUid
             return@withContext statusUid
         }
-        val feedResp = get("$BASE_URL/feed")
-        val feedUid = JSONObject(feedResp).optJSONObject("result")?.optLong("uid", 0L) ?: 0L
+        val statusFailure = statusAttempt.exceptionOrNull()
+        val statusReason = statusFailure?.message
+            ?.removePrefix(PROFILE_ERROR)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "uid не получен"
+        val feedResp = try {
+            get("$BASE_URL/feed")
+        } catch (e: Exception) {
+            throw IllegalStateException("$PROFILE_ERROR\n/account/status: $statusReason\n/feed: ${e.message ?: e.javaClass.simpleName}", e)
+        }
+        val feedRoot = try {
+            JSONObject(feedResp)
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "$PROFILE_ERROR\n/account/status: $statusReason\n/feed: ошибка разбора JSON: ${e.message ?: e.javaClass.simpleName}; ответ: ${feedResp.take(250)}",
+                e
+            )
+        }
+        val feedUid = feedRoot.optJSONObject("result")?.optLong("uid", 0L) ?: 0L
         if (feedUid > 0L) {
             cachedUid = feedUid
             return@withContext feedUid
         }
-        throw IllegalStateException("Не удалось получить профиль Яндекс Музыки")
+        throw IllegalStateException(
+            "$PROFILE_ERROR\n/account/status: $statusReason\n/feed: HTTP 200, uid отсутствует; ответ: ${feedResp.take(250)}"
+        )
     }
 
     suspend fun searchTracks(query: String, page: Int = 0): List<YandexTrack> =
@@ -211,10 +253,11 @@ class YandexMusicApi(
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true; connectTimeout = 20_000; readTimeout = 20_000
             setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
-            setRequestProperty("X-Yandex-Music-Device", "os=Android; os_version=14; manufacturer=Samsung; model=SM-S918B; clid=0; device_id=unifiedmusic_android; uuid=0123456789abcdef0123456789abcdef")
+            setRequestProperty("X-Yandex-Music-Device", DEVICE_HEADER)
         }
         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         return JSONObject(readResponse(conn)).getJSONObject("result")
@@ -224,9 +267,10 @@ class YandexMusicApi(
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"; connectTimeout = 20_000; readTimeout = 20_000
             setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "application/json")
             setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
-            setRequestProperty("X-Yandex-Music-Device", "os=Android; os_version=14; manufacturer=Samsung; model=SM-S918B; clid=0; device_id=unifiedmusic_android; uuid=0123456789abcdef0123456789abcdef")
+            setRequestProperty("X-Yandex-Music-Device", DEVICE_HEADER)
         }
         return readResponse(conn)
     }
@@ -240,9 +284,11 @@ class YandexMusicApi(
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true; connectTimeout = 20_000; readTimeout = 20_000
             setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
+            setRequestProperty("X-Yandex-Music-Device", DEVICE_HEADER)
         }
         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         return JSONObject(readResponse(conn)).getJSONObject("result")
@@ -259,8 +305,9 @@ class YandexMusicApi(
             requestMethod = "GET"
             connectTimeout = 15000
             readTimeout = 20000
-            setRequestProperty("Authorization", "OAuth ${token}")
-            setRequestProperty("X-Yandex-Music-Client", "YandexMusicAndroid/24023621")
+            setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
             setRequestProperty("Accept", "application/json")
         }
         return readResponse(conn)
@@ -441,9 +488,11 @@ class YandexMusicApi(
             connectTimeout = 20_000
             readTimeout = 20_000
             setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Accept-Language", "ru")
             setRequestProperty("X-Yandex-Music-Client", clientHeader)
+            setRequestProperty("X-Yandex-Music-Device", DEVICE_HEADER)
         }
         val response = readResponse(conn)
         val downloadInfo = JSONObject(response).optJSONObject("result")?.optJSONObject("downloadInfo")
@@ -589,9 +638,11 @@ class YandexMusicApi(
             connectTimeout = 20_000
             readTimeout = 20_000
             setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Accept-Language", "ru")
             setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
+            setRequestProperty("X-Yandex-Music-Device", DEVICE_HEADER)
         }
         return readResponse(conn)
     }
@@ -601,6 +652,7 @@ class YandexMusicApi(
             requestMethod = "GET"
             connectTimeout = 20_000
             readTimeout = 20_000
+            setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "application/xml, application/json, */*")
             setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
         }
@@ -614,10 +666,12 @@ class YandexMusicApi(
             connectTimeout = 20_000
             readTimeout = 20_000
             setRequestProperty("Authorization", "OAuth $token")
+            setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Accept-Language", "ru")
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             setRequestProperty("X-Yandex-Music-Client", CLIENT_HEADER)
+            setRequestProperty("X-Yandex-Music-Device", DEVICE_HEADER)
         }
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
         return readResponse(conn)
@@ -626,19 +680,26 @@ class YandexMusicApi(
     private fun readResponse(conn: HttpURLConnection): String {
         try {
             val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                val message = when (code) {
-                    401 -> "Токен Яндекс ID недействителен или истёк. Войдите заново."
-                    403 -> "Доступ запрещён (возможно, нужна подписка Яндекс Плюс)."
-                    404 -> "Трек или раздел не найден."
-                    else -> {
-                            val errDetail = runCatching { JSONObject(text).optJSONObject("error")?.optString("message") }.getOrNull()?.takeIf { it.isNotBlank() } ?: text.take(120)
-                            "Ошибка Яндекс Музыки (HTTP $code): $errDetail"
-                        }
+                val json = runCatching { JSONObject(text) }.getOrNull()
+                val errDetail = json?.let { body ->
+                    body.optJSONObject("error")?.optString("message")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: body.optString("message").takeIf { it.isNotBlank() && it != "null" }
+                        ?: body.optString("error_description").takeIf { it.isNotBlank() && it != "null" }
+                        ?: body.optString("error").takeIf { it.isNotBlank() && it != "null" }
+                } ?: text.trim().takeIf { it.isNotEmpty() }?.take(200)
+                val base = when (code) {
+                    401 -> "Токен Яндекс ID недействителен или истёк. Войдите заново. (HTTP 401)"
+                    403 -> "Доступ запрещён (возможно, нужна подписка Яндекс Плюс). (HTTP 403)"
+                    404 -> "Трек или раздел не найден. (HTTP 404)"
+                    else -> "Ошибка Яндекс Музыки (HTTP $code)"
                 }
-                throw IllegalStateException(message)
+                throw IllegalStateException(
+                    if (errDetail.isNullOrBlank()) base else "$base: $errDetail"
+                )
             }
             return text
         } finally {
@@ -653,7 +714,12 @@ class YandexMusicApi(
 
     companion object {
         private const val BASE_URL = "https://api.music.yandex.net"
-        private const val CLIENT_HEADER = "YandexMusicAndroid/24023613"
+        private const val PROFILE_ERROR = "Не удалось получить профиль Яндекс Музыки"
+        private const val CLIENT_HEADER = "YandexMusicAndroid/24023621"
+        private const val USER_AGENT =
+            "Yandex-Music-Android/24023621 (Samsung SM-S918B; Android 14; ru)"
+        private const val DEVICE_HEADER =
+            "os=Android; os_version=14; manufacturer=Samsung; model=SM-S918B; clid=0; device_id=unifiedmusic_android; uuid=0123456789abcdef0123456789abcdef"
         private const val FILE_INFO_CLIENT_HEADER = "YandexMusicDesktopAppWindows/5.13.2"
         private const val FILE_INFO_SECRET = "kzqU4XhfCaY6B6JTHODeq5"
         private const val SIGN_SALT = "XGRlBW9FXlekgbPrRHuSiA"
