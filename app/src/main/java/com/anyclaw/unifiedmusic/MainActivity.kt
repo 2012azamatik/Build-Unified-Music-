@@ -1115,7 +1115,11 @@ private fun UnifiedMusicApp() {
                     @Composable
                     fun source(id: String, title: String, selected: Boolean, load: () -> Unit) {
                         FilterChip(selected = selected,
-                            onClick = { homeSource = id; load() }, label = { Text(title) })
+                            onClick = {
+                                homeSource = id
+                                android.util.Log.d("HomeTabs", "tab=$id")
+                                load()
+                            }, label = { Text(title) })
                     }
                     source(
                         "home", "Главная",
@@ -1139,7 +1143,24 @@ private fun UnifiedMusicApp() {
                     }
                     source("queue", "Очередь (${queue.size})", selected = homeSource == "queue") {}
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(6.dp))
+                val homeDebugCount = when (homeSource) {
+                    "home" -> yandexLikedTracks.size + yandexChartTracks.size
+                    "wave" -> if (isYandexConnected) yandexWaveTracks.size else 0
+                    "spotify_home" -> if (spToken != null) spSavedTracks.size else 0
+                    "queue" -> queue.size
+                    "chart" -> if (isYandexConnected) yandexChartTracks.size else 0
+                    "likes" -> if (isYandexConnected) yandexLikedTracks.size else 0
+                    "yt" -> ytExploreTracks.size
+                    else -> 0
+                }
+                Text(
+                    text = "[tab=$homeSource | count=$homeDebugCount]",
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                Spacer(Modifier.height(4.dp))
                 if (homeSource == "home") {
                     fun openMix(id: String?) {
                         unifiedMixes = mixStore.getAll()
