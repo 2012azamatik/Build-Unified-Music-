@@ -1,6 +1,7 @@
 package com.anyclaw.unifiedmusic.data.spotify
 
 import android.net.Uri
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -25,8 +26,9 @@ data class SpotifyTrack(
 
 class SpotifyApi(private val store: SpotifyTokenStore) {
     companion object {
-        const val REDIRECT_URI = "unifiedmusic://spotify-callback"
         private const val API = "https://api.spotify.com/v1"
+        private const val TOKEN_URL = "https://open.spotify.com/get_access_token?reason=transport&productType=web_player"
+        private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     }
 
     private val client = OkHttpClient.Builder()
@@ -34,64 +36,104 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    private fun random(): String {
-        val bytes = ByteArray(48).also { java.security.SecureRandom().nextBytes(it) }
-        return encode(bytes)
+    @Synchronized
+    private fun ensureTokenSync(): String {
+        val now = System.currentTimeMillis()
+        val existingToken = store.getAccessToken()
+        val expiresAt = store.getExpiresAtMs()
+        val spDc = store.getSpDc()
+        val isGuest = store.isGuest()
+
+        // Если токен валиден (с запасом 30 секунд) и режим совпадает с наличием sp_dc
+        if (!existingToken.isNullOrBlank() && now < expiresAt - 30_000) {
+            if ((spDc.isNullOrEmpty() && isGuest) || (!spDc.isNullOrEmpty() && !isGuest)) {
+                return existingToken
+            }
+        }
+
+        // Иначе запрашиваем новый токен
+        val reqBuilder = Request.Builder()
+            .url(TOKEN_URL)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+
+        if (!spDc.isNullOrBlank()) {
+            reqBuilder.header("Cookie", "sp_dc=$spDc")
+        }
+
+        try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    if (resp.code == 401 && !spDc.isNullOrBlank()) {
+                        Log.w("SpotifyApi", "sp_dc unauthorized (401), resetting to guest mode")
+                        store.putSpDc(null)
+                        return fetchGuestToken()
+                    }
+                    throw IllegalStateException("Spotify token request failed (HTTP ${resp.code})")
+                }
+                val bodyStr = resp.body?.string().orEmpty()
+                val json = JSONObject(bodyStr)
+                val token = json.optString("accessToken").takeIf { it.isNotBlank() }
+                    ?: json.optString("access_token").takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("Empty token from Spotify")
+                
+                val expiresTimestamp = json.optLong("accessTokenExpirationTimestampMs", 0L)
+                    .takeIf { it > 0L } ?: (now + 3600_1000L)
+
+                val guest = spDc.isNullOrBlank()
+                store.putAccessToken(token, expiresTimestamp, guest)
+                return token
+            }
+        } catch (e: Exception) {
+            Log.e("SpotifyApi", "Failed to fetch Spotify token", e)
+            // Возвращаем старый токен если есть, иначе пробрасываем ошибку
+            return existingToken ?: throw e
+        }
     }
 
-    private fun encode(bytes: ByteArray): String = android.util.Base64.encodeToString(
-        bytes, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
-
-    fun buildAuthUrl(clientId: String): Uri {
-        val verifier = random()
-        val state = random()
-        store.put("client_id", clientId)
-        store.put("verifier", verifier)
-        store.put("state", state)
-        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray())
-        return Uri.parse("https://accounts.spotify.com/authorize").buildUpon()
-            .appendQueryParameter("client_id", clientId.trim())
-            .appendQueryParameter("response_type", "code")
-            .appendQueryParameter("redirect_uri", REDIRECT_URI)
-            .appendQueryParameter("code_challenge_method", "S256")
-            .appendQueryParameter("code_challenge", encode(hash))
-            .appendQueryParameter("state", state)
-            .appendQueryParameter("scope", "user-library-read playlist-read-private playlist-read-collaborative")
+    private fun fetchGuestToken(): String {
+        val req = Request.Builder()
+            .url(TOKEN_URL)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
             .build()
-    }
-
-    private fun requestToken(params: Map<String, String>): String {
-        val form = okhttp3.FormBody.Builder().add("client_id", store.get("client_id").orEmpty())
-        params.forEach { (k, v) -> form.add(k, v) }
-        val req = Request.Builder().url("https://accounts.spotify.com/api/token").post(form.build()).build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("Spotify: вход не выполнен (HTTP ${resp.code})")
+            if (!resp.isSuccessful) throw IllegalStateException("Spotify guest token HTTP ${resp.code}")
             val json = JSONObject(resp.body?.string().orEmpty())
-            val token = json.getString("access_token")
-            store.put("access_token", token)
-            val refresh = json.optString("refresh_token")
-            if (refresh.isNotBlank()) store.put("refresh_token", refresh)
+            val token = json.optString("accessToken").takeIf { it.isNotBlank() }
+                ?: json.optString("access_token").takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Empty guest token")
+            val expiresTimestamp = json.optLong("accessTokenExpirationTimestampMs", 0L)
+                .takeIf { it > 0L } ?: (System.currentTimeMillis() + 3600_1000L)
+            store.putAccessToken(token, expiresTimestamp, true)
             return token
         }
     }
 
-    suspend fun finishLogin(uri: Uri) = withContext(Dispatchers.IO) {
-        if (uri.getQueryParameter("state") != store.get("state")) throw IllegalStateException("Повторите вход")
-        val code = uri.getQueryParameter("code") ?: throw IllegalStateException("Вход отменён")
-        requestToken(mapOf("grant_type" to "authorization_code", "code" to code,
-            "redirect_uri" to REDIRECT_URI, "code_verifier" to store.get("verifier").orEmpty()))
+    suspend fun getValidAccessToken(): String = withContext(Dispatchers.IO) {
+        ensureTokenSync()
     }
 
     private fun getApi(path: String, retry: Boolean = true): JSONObject {
-        val token = store.getAccessToken() ?: throw IllegalStateException("Spotify не подключён")
-        val req = Request.Builder().url(API + path).header("Authorization", "Bearer $token").build()
+        val token = ensureTokenSync()
+        val req = Request.Builder()
+            .url(API + path)
+            .header("Authorization", "Bearer $token")
+            .header("User-Agent", USER_AGENT)
+            .build()
         client.newCall(req).execute().use { resp ->
             if (resp.code == 401 && retry) {
-                requestToken(mapOf("grant_type" to "refresh_token",
-                    "refresh_token" to store.get("refresh_token").orEmpty()))
+                val spDc = store.getSpDc()
+                if (!spDc.isNullOrBlank()) {
+                    Log.w("SpotifyApi", "API 401 received with sp_dc, clearing sp_dc and retrying as guest")
+                    store.putSpDc(null)
+                }
+                store.putAccessToken(null, 0L, true)
                 return getApi(path, false)
             }
-            if (!resp.isSuccessful) throw IllegalStateException(if (resp.code == 403) "Spotify 403: добавьте свой email в Users & Access в Spotify Dashboard или войдите заново" else "Spotify HTTP ${resp.code}")
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Spotify HTTP ${resp.code}")
+            }
             return JSONObject(resp.body?.string().orEmpty())
         }
     }
@@ -105,11 +147,12 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
     }
 
     suspend fun searchTracks(query: String): List<SpotifyTrack> = withContext(Dispatchers.IO) {
-        tracks(getApi("/search?type=track&limit=10&q=" + Uri.encode(query.trim())).optJSONObject("tracks"))
+        tracks(getApi("/search?type=track&limit=15&q=" + Uri.encode(query.trim())).optJSONObject("tracks"))
     }
 
     suspend fun fetchSavedTracks(): List<SpotifyTrack> = withContext(Dispatchers.IO) {
-        runCatching { tracks(getApi("/me/tracks?limit=50")) }.getOrElse { searchTracks("top hits 2026") }
+        runCatching { tracks(getApi("/me/tracks?limit=50")) }
+            .getOrElse { searchTracks("top hits 2026") }
     }
 
     suspend fun fetchPlaylistTracks(playlistId: String): List<SpotifyTrack> = withContext(Dispatchers.IO) {
@@ -121,8 +164,12 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
         (0 until (items?.length() ?: 0)).mapNotNull { i ->
             val o = items?.optJSONObject(i) ?: return@mapNotNull null
             val count = (o.optJSONObject("items") ?: o.optJSONObject("tracks"))?.optInt("total") ?: 0
-            SpotifyPlaylist(o.optString("id"), o.optString("name"), count,
-                o.optJSONArray("images")?.optJSONObject(0)?.optString("url"))
+            SpotifyPlaylist(
+                o.optString("id"),
+                o.optString("name"),
+                count,
+                o.optJSONArray("images")?.optJSONObject(0)?.optString("url")
+            )
         }
     }
 

@@ -210,6 +210,8 @@ private fun UnifiedMusicApp() {
     var ytPlaylistTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
     val spStore = remember { SpotifyTokenStore(context) }
     var spToken by remember { mutableStateOf(spStore.getAccessToken()) }
+    var spIsGuest by remember { mutableStateOf(spStore.isGuest()) }
+    var spHasDc by remember { mutableStateOf(spStore.getSpDc() != null) }
     var showSpDialog by remember { mutableStateOf(false) }
     val spApi = remember { SpotifyApi(spStore) }
     var spSavedTracks by remember { mutableStateOf<List<SpotifyTrack>>(emptyList()) }
@@ -468,28 +470,25 @@ private fun UnifiedMusicApp() {
     fun loadSpSaved() {
         coroutineScope.launch {
             yandexLoading = true; yandexError = null
-            runCatching { spApi.fetchSavedTracks() }
-                .onSuccess { spSavedTracks = it }
-                .onFailure { yandexError = it.message ?: "Ошибка Spotify" }
+            runCatching {
+                spApi.getValidAccessToken()
+                spSavedTracks = spApi.fetchSavedTracks()
+            }.onFailure { yandexError = it.message ?: "Ошибка Spotify" }
             yandexLoading = false
         }
     }
 
     fun loadSpotifyHome() {
-        val tokenAtStart = spToken
-        if (tokenAtStart == null) {
-            spotifyHomeError = "Войдите в Spotify в Настройках"
-            return
-        }
         val requestId = ++spotifyHomeRequestId
         coroutineScope.launch {
             spotifyHomeLoading = true
             spotifyHomeError = null
-            val result = runCatching { spApi.fetchSavedTracks() }
-            if (requestId != spotifyHomeRequestId || spToken != tokenAtStart) return@launch
-            result
-                .onSuccess { spSavedTracks = it }
-                .onFailure { spotifyHomeError = it.message ?: "Ошибка Spotify" }
+            val result = runCatching {
+                spApi.getValidAccessToken()
+                spSavedTracks = spApi.fetchSavedTracks()
+            }
+            if (requestId != spotifyHomeRequestId) return@launch
+            result.onFailure { spotifyHomeError = it.message ?: "Ошибка Spotify" }
             spotifyHomeLoading = false
         }
     }
@@ -497,9 +496,10 @@ private fun UnifiedMusicApp() {
     fun loadSpPlaylists() {
         coroutineScope.launch {
             yandexLoading = true; yandexError = null
-            runCatching { spApi.fetchUserPlaylists() }
-                .onSuccess { spPlaylists = it }
-                .onFailure { yandexError = it.message ?: "Ошибка плейлистов Spotify" }
+            runCatching {
+                spApi.getValidAccessToken()
+                spPlaylists = spApi.fetchUserPlaylists()
+            }.onFailure { yandexError = it.message ?: "Ошибка плейлистов Spotify" }
             yandexLoading = false
         }
     }
@@ -508,9 +508,10 @@ private fun UnifiedMusicApp() {
         selectedSpPlaylist = pl; spPlaylistTracks = emptyList()
         coroutineScope.launch {
             yandexLoading = true; yandexError = null
-            runCatching { spApi.fetchPlaylistTracks(pl.id) }
-                .onSuccess { spPlaylistTracks = it }
-                .onFailure { yandexError = it.message ?: "Ошибка треков плейлиста" }
+            runCatching {
+                spApi.getValidAccessToken()
+                spPlaylistTracks = spApi.fetchPlaylistTracks(pl.id)
+            }.onFailure { yandexError = it.message ?: "Ошибка треков плейлиста" }
             yandexLoading = false
         }
     }
@@ -520,9 +521,10 @@ private fun UnifiedMusicApp() {
         if (trimmed.isEmpty()) { spSearchTracks = emptyList(); return }
         coroutineScope.launch {
             yandexLoading = true; yandexError = null
-            runCatching { spApi.searchTracks(trimmed) }
-                .onSuccess { spSearchTracks = it }
-                .onFailure { yandexError = it.message ?: "Ошибка поиска Spotify" }
+            runCatching {
+                spApi.getValidAccessToken()
+                spSearchTracks = spApi.searchTracks(trimmed)
+            }.onFailure { yandexError = it.message ?: "Ошибка поиска Spotify" }
             yandexLoading = false
         }
     }
@@ -756,10 +758,10 @@ private fun UnifiedMusicApp() {
     }
 
     val activeSpTracks: List<SpotifyTrack>? = when {
-        tab == 1 && searchSource == "spotify" && spToken != null -> spSearchTracks
-        tab == 0 && homeSource == "spotify_home" && spToken != null -> spSavedTracks
-        tab == 2 && librarySource == "spotify" && spToken != null -> spSavedTracks
-        tab == 2 && librarySource == "sp_playlists" && selectedSpPlaylist != null && spToken != null -> spPlaylistTracks
+        tab == 1 && searchSource == "spotify" -> spSearchTracks
+        tab == 0 && homeSource == "spotify_home" -> spSavedTracks
+        tab == 2 && librarySource == "spotify" -> spSavedTracks
+        tab == 2 && librarySource == "sp_playlists" && selectedSpPlaylist != null -> spPlaylistTracks
         else -> null
     }
 
@@ -819,7 +821,7 @@ private fun UnifiedMusicApp() {
     }
 
     LaunchedEffect(tab, searchSource, query, yandexApi) {
-        if (tab == 1 && searchSource == "spotify" && spToken != null) {
+        if (tab == 1 && searchSource == "spotify") {
             val trimmed = query.trim()
             if (trimmed.length >= 2) { delay(if (screen == "player") 450L else 1500L); searchSpotify(trimmed) }
             return@LaunchedEffect
@@ -982,7 +984,9 @@ private fun UnifiedMusicApp() {
     }
 
     if (showSpDialog) {
-        SpotifyLoginDialog(onDismiss = { showSpDialog = false })
+                    if (showSpDialog) {
+                        SpotifyLoginDialog(onDismiss = { showSpDialog = false })
+                    }
     }
 
     if (showYtCookieDialog) {
@@ -1351,13 +1355,10 @@ private fun UnifiedMusicApp() {
             } else if (tab == 0 && homeSource == "spotify_home") {
                 YandexTrackList(
                     modifier = Modifier.fillMaxWidth().weight(1f),
-                    tracks = if (spToken != null) spSavedTracks.map { YandexTrack(id = "sp_${it.id}", title = it.title, artist = it.artist, albumId = null, durationMs = it.durationMs, coverUrl = it.coverUrl) } else emptyList(),
+                    tracks = spSavedTracks.map { YandexTrack(id = "sp_${it.id}", title = it.title, artist = it.artist, albumId = null, durationMs = it.durationMs, coverUrl = it.coverUrl) },
                     covers = yandexCovers,
                     loading = spotifyHomeLoading,
-                    error = when {
-                        spToken == null -> "Войдите в Spotify в Настройках"
-                        else -> spotifyHomeError
-                    },
+                    error = spotifyHomeError,
                     emptyMessage = "В Spotify пока нет любимых треков",
                     currentMediaId = queue.getOrNull(currentIndex)?.mediaId,
                     isPlaying = playing,
@@ -1486,23 +1487,25 @@ private fun UnifiedMusicApp() {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Text(text = "Spotify", color = Color(0xFF1DB954), fontWeight = FontWeight.Bold, fontSize = 19.sp)
                             Spacer(Modifier.height(6.dp))
-                            Text(text = if (spToken != null) "Аккаунт подключён" else "Обычный вход по логину и паролю", color = if (spToken != null) Color(0xFF4ADE80) else TextSecondary, fontSize = 13.sp)
+                            val hasDc = spStore.getSpDc() != null
+                            Text(text = if (hasDc) "Вход выполнен (Личный аккаунт)" else "Гостевой режим (Публичный доступ)", color = if (hasDc) Color(0xFF4ADE80) else TextSecondary, fontSize = 13.sp)
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = { showSpDialog = true },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954), contentColor = Color.Black)
-                            ) { Text(if (spToken != null) "Переподключить" else "Войти в Spotify", fontWeight = FontWeight.Bold) }
-                            if (spToken != null) {
+                            ) { Text(if (hasDc) "Войти в другой аккаунт" else "Войти в аккаунт", fontWeight = FontWeight.Bold) }
+                            if (hasDc) {
                                 TextButton(onClick = {
                                     spStore.clear()
-                                    spToken = null
+                                    spToken = spStore.getAccessToken()
                                     spSavedTracks = emptyList()
                                     spPlaylists = emptyList()
                                     spotifyHomeError = null
                                     spotifyHomeRequestId++
                                     spotifyHomeLoading = false
+                                    Toast.makeText(context, "Вы вышли из аккаунта Spotify", Toast.LENGTH_SHORT).show()
                                 }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Выйти", color = PinkAccent, fontSize = 13.sp)
                                 }
@@ -1520,7 +1523,7 @@ private fun UnifiedMusicApp() {
                             OutlinedButton(onClick = { ytCookieInput = ytCookie.orEmpty(); showYtCookieDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                                 Text(if (ytCookie != null) "Обновить вход YT Music" else "Войти в YouTube Music", color = Accent)
                             }
-                            if (spToken != null) {
+                    if (true) {
                         FilterChip(
                             selected = librarySource == "spotify",
                             onClick = { librarySource = "spotify"; if (spSavedTracks.isEmpty()) loadSpSaved() },
