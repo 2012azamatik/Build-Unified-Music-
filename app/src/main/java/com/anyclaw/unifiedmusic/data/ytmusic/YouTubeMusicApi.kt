@@ -73,9 +73,16 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
     }
 
     suspend fun fetchPlaylistTracks(playlistId: String): List<YtMusicTrack> = withContext(Dispatchers.IO) {
-        val payload = baseContext().apply { put("browseId", playlistId) }
-        val raw = postInnertube("browse", payload, useAuth = true)
-        extractTracksFromJson(JSONObject(raw))
+        val cleanId = playlistId.trim()
+        if (cleanId.isEmpty()) {
+            emptyList()
+        } else {
+            runCatching {
+                val payload = baseContext().apply { put("browseId", cleanId) }
+                val raw = postInnertube("browse", payload, useAuth = true)
+                extractTracksFromJson(JSONObject(raw))
+            }.getOrDefault(emptyList())
+        }
     }
 
     private fun searchViaNewPipe(query: String): List<YtMusicTrack> = runCatching {
@@ -134,6 +141,22 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
             if (!resp.isSuccessful) throw IllegalStateException("YT Music HTTP ${resp.code}")
             return resp.body?.string().orEmpty()
         }
+    }
+
+    private fun extractTracksFromJson(root: JSONObject): List<YtMusicTrack> {
+        val results = mutableListOf<YtMusicTrack>()
+        val seen = mutableSetOf<String>()
+        walkJson(root) { obj ->
+            val renderer = obj.optJSONObject("musicResponsiveListItemRenderer")
+                ?: obj.optJSONObject("musicTwoRowItemRenderer")
+                ?: return@walkJson
+            parseRenderer(renderer)?.let { track ->
+                if (seen.add(track.videoId)) {
+                    results.add(track)
+                }
+            }
+        }
+        return results
     }
 
     private fun extractPlaylistsFromJson(root: JSONObject): List<YtMusicPlaylist> {
