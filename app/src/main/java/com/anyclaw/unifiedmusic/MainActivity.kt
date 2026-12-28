@@ -67,6 +67,7 @@ import com.anyclaw.unifiedmusic.data.yandex.YandexTrack
 import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeCookieStore
 import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeMusicApi
 import com.anyclaw.unifiedmusic.data.ytmusic.YtMusicTrack
+import com.anyclaw.unifiedmusic.data.ytmusic.YtMusicPlaylist
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -204,6 +205,9 @@ private fun UnifiedMusicApp() {
     var ytExploreTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
     var ytSearchTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
     var ytLikedTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
+    var ytPlaylists by remember { mutableStateOf<List<YtMusicPlaylist>>(emptyList()) }
+    var selectedYtPlaylist by remember { mutableStateOf<YtMusicPlaylist?>(null) }
+    var ytPlaylistTracks by remember { mutableStateOf<List<YtMusicTrack>>(emptyList()) }
     val spStore = remember { SpotifyTokenStore(context) }
     var spToken by remember { mutableStateOf(spStore.getAccessToken()) }
     var showSpDialog by remember { mutableStateOf(false) }
@@ -390,6 +394,27 @@ private fun UnifiedMusicApp() {
             runCatching { ytMusicApi.fetchLikedTracks() }
                 .onSuccess { ytLikedTracks = it }
                 .onFailure { yandexError = it.message ?: "Ошибка лайков YT Music" }
+            yandexLoading = false
+        }
+    }
+
+    fun loadYtPlaylists() {
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { ytMusicApi.fetchPlaylists() }
+                .onSuccess { ytPlaylists = it }
+                .onFailure { yandexError = it.message ?: "Ошибка плейлистов YT Music" }
+            yandexLoading = false
+        }
+    }
+
+    fun openYtPlaylist(pl: YtMusicPlaylist) {
+        selectedYtPlaylist = pl; ytPlaylistTracks = emptyList()
+        coroutineScope.launch {
+            yandexLoading = true; yandexError = null
+            runCatching { ytMusicApi.fetchPlaylistTracks(pl.id) }
+                .onSuccess { ytPlaylistTracks = it }
+                .onFailure { yandexError = it.message ?: "Ошибка треков плейлиста YT" }
             yandexLoading = false
         }
     }
@@ -724,6 +749,7 @@ private fun UnifiedMusicApp() {
 
     val activeYtTracks: List<YtMusicTrack>? = when {
         tab == 0 && homeSource == "yt" -> ytExploreTracks
+        tab == 0 && homeSource == "yt_home" && selectedYtPlaylist != null -> ytPlaylistTracks
         tab == 1 && searchSource == "yt" -> ytSearchTracks
         tab == 2 && librarySource == "yt_likes" && ytCookie != null -> ytLikedTracks
         else -> null
@@ -1139,6 +1165,13 @@ private fun UnifiedMusicApp() {
                             spotifyHomeError = "Войдите в Spotify в Настройках"
                         } else if (spSavedTracks.isEmpty()) {
                             loadSpotifyHome()
+                        }
+                    }
+                    source("yt_home", "YouTube", selected = homeSource == "yt_home") {
+                        if (ytCookie == null) {
+                            homeError = "Войдите в YouTube Music в Настройках"
+                        } else if (ytPlaylists.isEmpty()) {
+                            loadYtPlaylists()
                         }
                     }
                     source("queue", "Очередь (${queue.size})", selected = homeSource == "queue") {}

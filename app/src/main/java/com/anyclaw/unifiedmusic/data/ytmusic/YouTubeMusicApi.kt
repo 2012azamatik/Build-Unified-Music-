@@ -21,6 +21,14 @@ data class YtMusicTrack(
     val coverUrl: String?
 )
 
+data class YtMusicPlaylist(
+    val id: String,
+    val title: String,
+    val author: String?,
+    val coverUrl: String?,
+    val trackCount: Int? = null
+)
+
 class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -58,6 +66,18 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
         extractTracksFromJson(JSONObject(raw))
     }
 
+    suspend fun fetchPlaylists(): List<YtMusicPlaylist> = withContext(Dispatchers.IO) {
+        val payload = baseContext().apply { put("browseId", "FEmusic_library_landing") }
+        val raw = runCatching { postInnertube("browse", payload, useAuth = true) }.getOrNull() ?: return@withContext emptyList()
+        extractPlaylistsFromJson(JSONObject(raw))
+    }
+
+    suspend fun fetchPlaylistTracks(playlistId: String): List<YtMusicTrack> = withContext(Dispatchers.IO) {
+        val payload = baseContext().apply { put("browseId", playlistId) }
+        val raw = postInnertube("browse", payload, useAuth = true)
+        extractTracksFromJson(JSONObject(raw))
+    }
+
     private fun searchViaNewPipe(query: String): List<YtMusicTrack> = runCatching {
         val extractor = ServiceList.YouTube.getSearchExtractor("$query audio")
         extractor.fetchPage()
@@ -87,7 +107,7 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
     }
 
     private fun postInnertube(endpoint: String, bodyJson: JSONObject, useAuth: Boolean): String {
-        val host = "https://youtube.com"
+        val host = "music.youtube.com"
         val url = "https://$host/youtubei/v1/$endpoint?prettyPrint=false"
         val reqBuilder = Request.Builder()
             .url(url)
@@ -116,15 +136,28 @@ class YouTubeMusicApi(private val cookieProvider: () -> String? = { null }) {
         }
     }
 
-    private fun extractTracksFromJson(root: JSONObject): List<YtMusicTrack> {
-        val results = mutableListOf<YtMusicTrack>()
+    private fun extractPlaylistsFromJson(root: JSONObject): List<YtMusicPlaylist> {
+        val results = mutableListOf<YtMusicPlaylist>()
         val seen = mutableSetOf<String>()
         walkJson(root) { obj ->
-            val renderer = obj.optJSONObject("musicResponsiveListItemRenderer")
-                ?: obj.optJSONObject("musicTwoRowItemRenderer")
+            val renderer = obj.optJSONObject("musicTwoRowItemRenderer")
+                ?: obj.optJSONObject("musicResponsiveListItemRenderer")
                 ?: return@walkJson
-            val track = parseRenderer(renderer) ?: return@walkJson
-            if (seen.add(track.videoId)) results.add(track)
+            
+            val nav = renderer.optJSONObject("navigationEndpoint")
+            val browseId = nav?.optJSONObject("browseEndpoint")?.optString("browseId")
+            if (browseId == null || (!browseId.startsWith("VL") && !browseId.startsWith("PL") && !browseId.startsWith("FEmusic_library_privately_owned_release"))) return@walkJson
+
+            val title = readRunsText(renderer.optJSONObject("title"))
+            if (title.isBlank()) return@walkJson
+            
+            val author = readRunsText(renderer.optJSONObject("subtitle"))
+            val thumbs = renderer.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            val coverUrl = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
+            
+            if (seen.add(browseId)) {
+                results.add(YtMusicPlaylist(browseId, title, author, coverUrl))
+            }
         }
         return results
     }
