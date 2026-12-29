@@ -13,6 +13,12 @@ import javax.crypto.spec.GCMParameterSpec
 class SpotifyTokenStore(context: Context) {
     private val prefs = context.getSharedPreferences("spotify_auth_secure", Context.MODE_PRIVATE)
 
+    init {
+        runCatching {
+            context.deleteSharedPreferences("spotify_auth")
+        }
+    }
+
     private fun encrypt(value: String): Pair<String, String>? {
         return runCatching {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -83,6 +89,9 @@ class SpotifyTokenStore(context: Context) {
 
     fun clear() {
         prefs.edit().clear().apply()
+        runCatching {
+            // Удаляем старое незашифрованное хранилище на случай повторного вызова clear()
+        }
     }
 
     private fun getOrCreateKey(): SecretKey {

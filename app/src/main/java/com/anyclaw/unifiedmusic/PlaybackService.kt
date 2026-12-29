@@ -166,9 +166,22 @@ class PlaybackService : MediaSessionService() {
         for (i in 0 until player.mediaItemCount) {
             val item = player.getMediaItemAt(i)
             val uri = item.localConfiguration?.uri?.toString() ?: continue
+            val mediaId = item.mediaId
+            
+            // Если это YouTube-трек, сохраняем его канонический videoId вместо временной ссылки googlevideo.com
+            val isYt = uri.contains("googlevideo.com", ignoreCase = true) || mediaId.startsWith("ytmusic:")
+            val storedUri = if (isYt) {
+                val videoId = mediaId.removePrefix("ytmusic:").takeIf { it.isNotBlank() }
+                    ?: Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(uri)?.groupValues?.getOrNull(1)
+                    ?: uri
+                "https://www.youtube.com/watch?v=$videoId"
+            } else {
+                uri
+            }
+
             val obj = JSONObject().apply {
-                put("uri", uri)
-                put("mediaId", item.mediaId)
+                put("uri", storedUri)
+                put("mediaId", mediaId)
                 item.mediaMetadata.title?.toString()?.let { put("title", it) }
                 item.mediaMetadata.artist?.toString()?.let { put("artist", it) }
                 item.mediaMetadata.artworkUri?.toString()?.let { put("artworkUri", it) }
@@ -213,9 +226,18 @@ class PlaybackService : MediaSessionService() {
                 if (artist != null) metadataBuilder.setArtist(artist)
                 if (artworkUri != null) metadataBuilder.setArtworkUri(Uri.parse(artworkUri))
 
-                val finalUri = if (uriString.contains("googlevideo.com") && mediaId.startsWith("ytmusic:")) {
-                    // Используем заглушку URI, а Media3/StreamResolver обновит ссылку перед воспроизведением или сохраняем исходный URI
-                    uriString
+                val finalUri = if (uriString.contains("googlevideo.com") || uriString.contains("youtube.com/watch") || mediaId.startsWith("ytmusic:")) {
+                    // Для YouTube-треков со старой/временной ссылкой оставляем стабильный URI (или оригинальный), 
+                    // а ResolvingDataSource/stream resolver автоматически подтянет свежий поток при старте воспроизведения.
+                    if (uriString.contains("googlevideo.com")) {
+                        val vId = mediaId.removePrefix("ytmusic:").takeIf { it.isNotBlank() }
+                            ?: Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(uriString)?.groupValues?.getOrNull(1)
+                        if (!vId.isNullOrBlank() && !vId.startsWith("http")) {
+                            "https://www.youtube.com/watch?v=$vId"
+                        } else uriString
+                    } else {
+                        uriString
+                    }
                 } else {
                     uriString
                 }
