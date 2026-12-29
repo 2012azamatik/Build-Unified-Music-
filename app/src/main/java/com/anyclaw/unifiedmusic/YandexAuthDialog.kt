@@ -132,7 +132,6 @@ fun YandexAuthDialog(
                                 WebView(ctx).apply {
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
-                                    settings.userAgentString = CHROME_USER_AGENT
                                     settings.loadWithOverviewMode = true
                                     settings.useWideViewPort = true
 
