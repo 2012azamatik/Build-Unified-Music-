@@ -58,44 +58,41 @@ class PlaybackService : MediaSessionService() {
             .setAllowCrossProtocolRedirects(true)
 
         val resolvingDataSourceFactory = ResolvingDataSource.Factory(httpDataSourceFactory) { dataSpec: DataSpec ->
-            val urlStr = dataSpec.uri.toString()
+            val uri = dataSpec.uri
+            val scheme = uri.scheme
 
-            // 3. Локальные файлы не перерезолвливай (если uri начинается с file:// или это не плейсхолдер/youtube).
-            val isLocal = urlStr.startsWith("file://", ignoreCase = true) ||
-                urlStr.startsWith("/") ||
-                urlStr.startsWith("content://", ignoreCase = true)
-
-            val resolvedUriStr = if (!isLocal && (urlStr.startsWith("unresolved://") || urlStr.contains("youtube.com/watch?", ignoreCase = true) || urlStr.contains("googlevideo.com", ignoreCase = true))) {
-                val uri = dataSpec.uri
-                val pathSegments = uri.pathSegments
-                val encodedIdentifier = if (pathSegments.size > 1 && pathSegments[0] == "track") {
-                    pathSegments[1]
-                } else null
-                
-                val videoId = if (!encodedIdentifier.isNullOrBlank()) {
-                    runCatching { java.net.URLDecoder.decode(encodedIdentifier, "UTF-8") }.getOrNull() ?: encodedIdentifier
+            val resolvedUriStr = if (scheme == "unresolved") {
+                val idSegment = uri.lastPathSegment
+                val identifier = if (!idSegment.isNullOrBlank()) {
+                    runCatching { java.net.URLDecoder.decode(idSegment, "UTF-8") }.getOrNull() ?: idSegment
                 } else {
-                    uri.getQueryParameter("v") ?: Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(urlStr)?.groupValues?.getOrNull(1)
+                    ""
                 }
+
+                val title = uri.getQueryParameter("title").orEmpty()
+                val artist = uri.getQueryParameter("artist").orEmpty()
+                val durationMs = uri.getQueryParameter("durationMs")?.toLongOrNull() ?: 0L
 
                 var resolvedUrl: String? = null
-                if (!videoId.isNullOrBlank()) {
-                    // 3. resolve() вызывай через runBlocking только внутри ResolvingDataSource (поток загрузки, не main).
-                    runCatching {
-                        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
-                            val resolver = com.anyclaw.unifiedmusic.data.stream.YouTubeStreamResolver(context = this@PlaybackService)
-                            val stream = if (videoId.length >= 10 && !videoId.contains(" ")) {
-                                resolver.resolveByVideoId(videoId)
-                            } else {
-                                resolver.resolve(videoId, "")
-                            }
-                            resolvedUrl = stream.url
+                val exception = runCatching {
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        val resolver = com.anyclaw.unifiedmusic.data.stream.YouTubeStreamResolver(context = this@PlaybackService)
+                        val stream = if (identifier.startsWith("ytmusic:")) {
+                            val videoId = identifier.removePrefix("ytmusic:")
+                            resolver.resolveByVideoId(videoId)
+                        } else {
+                            resolver.resolve(title = title.ifBlank { identifier }, artist = artist, expectedDurationMs = durationMs)
                         }
+                        resolvedUrl = stream.url
                     }
+                }.exceptionOrNull()
+
+                if (resolvedUrl.isNullOrBlank()) {
+                    throw java.io.IOException("Failed to resolve stream for uri: $uri", exception)
                 }
-                resolvedUrl ?: urlStr
+                resolvedUrl!!
             } else {
-                urlStr
+                uri.toString()
             }
 
             val finalUri = Uri.parse(resolvedUriStr)
@@ -220,20 +217,28 @@ class PlaybackService : MediaSessionService() {
             // даже если его текущий streamUrl временный (googlevideo.com).
             // Если это YouTube-трек, сохраняем специальный маркер-плейсхолдер или исходный URI/запрос,
             // чтобы при восстановлении не подменять URI на невалидный HTML, а оставлять маркер/исходный URI.
+            val title = item.mediaMetadata.title?.toString()
+            val artist = item.mediaMetadata.artist?.toString()
+            val durationMs = item.mediaMetadata.extras?.getLong("durationMs", 0L) ?: 0L
+
             val isYt = uri.contains("googlevideo.com", ignoreCase = true) || uri.contains("youtube.com/watch?", ignoreCase = true) || mediaId.startsWith("ytmusic:")
             val storedUri = if (isYt) {
                 val videoId = mediaId.removePrefix("ytmusic:").takeIf { it.isNotBlank() }
                     ?: Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(uri)?.groupValues?.getOrNull(1)
                 val identifier = videoId?.takeIf { it.isNotBlank() } ?: mediaId.takeIf { it.isNotBlank() } ?: uri
                 val encodedId = java.net.URLEncoder.encode(identifier, "UTF-8")
-                "unresolved://track/$encodedId"
+                Uri.Builder()
+                    .scheme("unresolved")
+                    .authority("track")
+                    .appendPath(encodedId)
+                    .appendQueryParameter("title", title ?: "")
+                    .appendQueryParameter("artist", artist ?: "")
+                    .appendQueryParameter("durationMs", durationMs.toString())
+                    .build()
+                    .toString()
             } else {
                 uri
             }
-
-            val title = item.mediaMetadata.title?.toString()
-            val artist = item.mediaMetadata.artist?.toString()
-            val durationMs = item.mediaMetadata.extras?.getLong("durationMs", 0L) ?: 0L
 
             val obj = JSONObject().apply {
                 put("uri", storedUri)
@@ -296,7 +301,15 @@ class PlaybackService : MediaSessionService() {
                         ?: Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(uriString)?.groupValues?.getOrNull(1)
                     val identifier = vId?.takeIf { it.isNotBlank() } ?: mediaId.takeIf { it.isNotBlank() } ?: uriString
                     val encodedId = java.net.URLEncoder.encode(identifier, "UTF-8")
-                    "unresolved://track/$encodedId"
+                    Uri.Builder()
+                        .scheme("unresolved")
+                        .authority("track")
+                        .appendPath(encodedId)
+                        .appendQueryParameter("title", title ?: "")
+                        .appendQueryParameter("artist", artist ?: "")
+                        .appendQueryParameter("durationMs", durationMs.toString())
+                        .build()
+                        .toString()
                 } else if (uriString.startsWith("unresolved://")) {
                     uriString
                 } else {
