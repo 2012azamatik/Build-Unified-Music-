@@ -37,32 +37,15 @@ jobs:
         with:
           gradle-version: "8.4"
 
-      - name: Restore debug keystore from secret (if set)
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            mkdir -p ~/.android
-            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > ~/.android/debug.keystore
-            echo "HAS_DEBUG_KEYSTORE=true" >> "$GITHUB_ENV"
-            echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
-          fi
-
-      - name: Cache Android debug keystore
-        if: env.HAS_DEBUG_KEYSTORE != 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: android-debug-keystore-v1
-
-      - name: Decode release keystore
-        if: env.DEBUG_KEYSTORE_BASE64 != '' || secrets.DEBUG_KEYSTORE_BASE64 != ''
+      - name: Decode release keystore from secret
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > app/release_ci.keystore
             echo "Decoded app/release_ci.keystore successfully"
+          else
+            echo "Warning: DEBUG_KEYSTORE_BASE64 is empty"
           fi
 
       - name: Build debug and release APK
@@ -73,10 +56,13 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug assembleRelease --no-daemon
 
-      - name: Show debug keystore fingerprint
+      - name: Show keystore fingerprint
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -f ~/.android/debug.keystore ]; then
-            keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256|SHA1" || true
+          if [ -f app/release_ci.keystore ]; then
+            keytool -list -v -keystore app/release_ci.keystore -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | grep -E "SHA256|SHA1" || true
           fi
 
       - name: Upload APK artifacts
