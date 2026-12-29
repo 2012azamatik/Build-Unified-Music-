@@ -95,46 +95,62 @@ object LyricsRepository {
 
 @Composable
 fun PlayerExtrasOverlay(player: Player?) {
+    val context = LocalContext.current
     var showLyrics by remember { mutableStateOf(false) }
     var showEq by remember { mutableStateOf(false) }
     var showTimer by remember { mutableStateOf(false) }
-    var sleepSec by remember { mutableIntStateOf(0) }
+    var tick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(sleepSec) {
-        if (sleepSec > 0) {
+    LaunchedEffect(Unit) {
+        while (true) {
             delay(1000L)
-            sleepSec -= 1
-            if (sleepSec == 0) player?.pause()
+            tick++
         }
     }
 
-    Box(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        contentAlignment = Alignment.TopEnd
+    val remainingSec = remember(tick) { PlayerSettings.getSleepRemainingSeconds(context) }
+    val sleepTrackMode = remember(tick) { PlayerSettings.getSleepTrackMediaId(context) != null }
+    val timerActive = remainingSec > 0 || sleepTrackMode
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xCC211D2D)
     ) {
         Row(
-            modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xCC211D2D)).padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            IconButton(onClick = { showLyrics = true }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.Lyrics, "Текст", tint = Color(0xFFC29AFF), modifier = Modifier.size(20.dp))
+            IconButton(onClick = { showLyrics = true }, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Default.Lyrics, "Текст", tint = Color(0xFFC29AFF), modifier = Modifier.size(21.dp))
             }
-            IconButton(onClick = { showEq = true }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.Equalizer, "Эквалайзер", tint = Color(0xFFC29AFF), modifier = Modifier.size(20.dp))
+            IconButton(onClick = { showEq = true }, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Default.Equalizer, "Эквалайзер", tint = Color(0xFFC29AFF), modifier = Modifier.size(21.dp))
             }
             Row(
-                modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable { showTimer = true }.padding(6.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { showTimer = true }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    Icons.Default.Bedtime, "Таймер",
-                    tint = if (sleepSec > 0) Color(0xFFFF85AD) else Color(0xFFC29AFF),
+                    Icons.Default.Bedtime,
+                    "Таймер сна",
+                    tint = if (timerActive) Color(0xFFFF85AD) else Color(0xFFC29AFF),
                     modifier = Modifier.size(20.dp)
                 )
-                if (sleepSec > 0) {
-                    Spacer(Modifier.width(4.dp))
-                    Text(String.format("%d:%02d", sleepSec / 60, sleepSec % 60), color = Color(0xFFFF85AD), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        sleepTrackMode -> "До конца трека"
+                        remainingSec > 0 -> String.format("%d:%02d", remainingSec / 60, remainingSec % 60)
+                        else -> "Таймер"
+                    },
+                    color = if (timerActive) Color(0xFFFF85AD) else Color(0xFFC29AFF),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
         }
     }
@@ -144,29 +160,45 @@ fun PlayerExtrasOverlay(player: Player?) {
         val title = meta?.title?.toString().orEmpty()
         val artist = meta?.artist?.toString().orEmpty()
         var text by remember(title, artist) { mutableStateOf<String?>(null) }
-        val ctx = LocalContext.current
-        LaunchedEffect(title, artist) { text = LyricsRepository.fetchLyrics(title, artist, ctx) }
+        LaunchedEffect(title, artist) { text = LyricsRepository.fetchLyrics(title, artist, context) }
         AlertDialog(
             onDismissRequest = { showLyrics = false },
             title = { Text(title.ifBlank { "Текст песни" }, maxLines = 2) },
             text = {
-                if (text == null) Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                else Column(Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState())) { Text(text.orEmpty(), fontSize = 15.sp, lineHeight = 22.sp) }
+                if (text == null) {
+                    Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                        Text(text.orEmpty(), fontSize = 15.sp, lineHeight = 23.sp)
+                    }
+                }
             },
             confirmButton = { TextButton(onClick = { showLyrics = false }) { Text("Закрыть") } }
         )
     }
 
     if (showEq) {
-        var eqEnabled by remember { mutableStateOf(true) }
-        var selected by remember { mutableIntStateOf(0) }
-        val presets = remember {
+        val prefs = remember { context.getSharedPreferences("muzon_eq", android.content.Context.MODE_PRIVATE) }
+        val equalizer = remember { runCatching { Equalizer(0, 0) }.getOrNull() }
+        DisposableEffect(equalizer) {
+            onDispose { runCatching { equalizer?.release() } }
+        }
+        var eqEnabled by remember { mutableStateOf(prefs.getBoolean("enabled", true)) }
+        var selected by remember { mutableIntStateOf(prefs.getInt("preset", 0)) }
+        val presets = remember(equalizer) {
             runCatching {
-                val eq = Equalizer(0, 0)
-                val list = (0 until eq.numberOfPresets).map { eq.getPresetName(it.toShort()) }
-                eq.release()
-                list
-            }.getOrDefault(emptyList())
+                equalizer?.let { eq -> (0 until eq.numberOfPresets).map { eq.getPresetName(it.toShort()) } }
+            }.getOrNull().orEmpty()
+        }
+        LaunchedEffect(equalizer) {
+            runCatching {
+                equalizer?.let { eq ->
+                    eq.enabled = eqEnabled
+                    if (presets.isNotEmpty() && selected in presets.indices) eq.usePreset(selected.toShort())
+                }
+            }
         }
         AlertDialog(
             onDismissRequest = { showEq = false },
@@ -174,29 +206,35 @@ fun PlayerExtrasOverlay(player: Player?) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Включить")
-                        Switch(checked = eqEnabled, onCheckedChange = {
-                            eqEnabled = it
-                            runCatching { Equalizer(0, 0).enabled = it }
+                        Text("Включить системный эквалайзер")
+                        Switch(checked = eqEnabled, onCheckedChange = { checked ->
+                            eqEnabled = checked
+                            prefs.edit().putBoolean("enabled", checked).apply()
+                            runCatching { equalizer?.enabled = checked }
                         })
                     }
-                    if (presets.isEmpty()) Text("Системный эквалайзер недоступен.", fontSize = 13.sp, color = Color.Gray)
-                    else Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
-                        presets.forEachIndexed { idx, name ->
-                            Row(
-                                Modifier.fillMaxWidth().clickable {
-                                    selected = idx
-                                    runCatching {
-                                        val eq = Equalizer(0, 0)
-                                        eq.enabled = eqEnabled
-                                        eq.usePreset(idx.toShort())
-                                    }
-                                }.padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(selected = selected == idx, onClick = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text(name)
+                    if (presets.isEmpty()) {
+                        Text("Системный эквалайзер недоступен на этом устройстве.", fontSize = 13.sp, color = Color.Gray)
+                    } else {
+                        Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                            presets.forEachIndexed { idx, name ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable {
+                                        selected = idx
+                                        prefs.edit().putInt("preset", idx).apply()
+                                        runCatching {
+                                            equalizer?.let { eq ->
+                                                eq.enabled = eqEnabled
+                                                eq.usePreset(idx.toShort())
+                                            }
+                                        }
+                                    }.padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(selected = selected == idx, onClick = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(name)
+                                }
                             }
                         }
                     }
@@ -207,16 +245,31 @@ fun PlayerExtrasOverlay(player: Player?) {
     }
 
     if (showTimer) {
-        val opts = listOf(0 to "Выключить", 15 to "15 мин", 30 to "30 мин", 45 to "45 мин", 60 to "60 мин")
+        val opts = listOf(0 to "Выключить таймер", 15 to "15 минут", 30 to "30 минут", 45 to "45 минут", 60 to "1 час", 90 to "1,5 часа", 120 to "2 часа")
         AlertDialog(
             onDismissRequest = { showTimer = false },
             title = { Text("Таймер сна") },
             text = {
                 Column {
+                    Text("Таймер работает в фоновом сервисе — можно закрыть плеер и экран.", fontSize = 12.sp, color = Color.Gray)
+                    Spacer(Modifier.height(8.dp))
                     opts.forEach { (m, label) ->
-                        Row(Modifier.fillMaxWidth().clickable { sleepSec = m * 60; showTimer = false }.padding(vertical = 10.dp)) {
-                            Text(label, fontSize = 15.sp)
-                        }
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                PlayerSettings.setSleepMinutes(context, m)
+                                tick++
+                                showTimer = false
+                            }.padding(vertical = 10.dp)
+                        ) { Text(label, fontSize = 15.sp) }
+                    }
+                    if (player?.currentMediaItem != null) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                PlayerSettings.setSleepAfterCurrentTrack(context, player.currentMediaItem?.mediaId.orEmpty())
+                                tick++
+                                showTimer = false
+                            }.padding(vertical = 10.dp)
+                        ) { Text("До конца текущего трека", fontSize = 15.sp, color = Color(0xFFC29AFF)) }
                     }
                 }
             },

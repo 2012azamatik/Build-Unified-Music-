@@ -3,7 +3,6 @@ package com.anyclaw.unifiedmusic
 import android.content.Intent
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 
 import android.content.ComponentName
@@ -63,6 +62,8 @@ import com.anyclaw.unifiedmusic.data.spotify.SpotifyTokenStore
 import com.anyclaw.unifiedmusic.data.spotify.SpotifyTrack
 import com.anyclaw.unifiedmusic.data.playlist.UnifiedPlaylist
 import com.anyclaw.unifiedmusic.data.playlist.UnifiedPlaylistStore
+import com.anyclaw.unifiedmusic.data.player.SavedTrack
+import com.anyclaw.unifiedmusic.data.player.SavedTrackStore
 import com.anyclaw.unifiedmusic.data.yandex.YandexTrack
 import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeCookieStore
 import com.anyclaw.unifiedmusic.data.ytmusic.YouTubeMusicApi
@@ -236,9 +237,8 @@ private fun UnifiedMusicApp() {
     val yandexCovers = remember { mutableStateMapOf<String, ImageBitmap>() }
     val loadedYandexCoverIds = remember { mutableStateMapOf<String, Boolean>() }
 
-    var favorites by remember {
-        mutableStateOf(preferences.getStringSet("favorites", emptySet())?.toSet() ?: emptySet())
-    }
+    val savedStore = remember { SavedTrackStore(context).also { it.migrateLegacyFavorites() } }
+    var favorites by remember { mutableStateOf(savedStore.getKeys()) }
 
     var queue by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var currentIndex by remember { mutableStateOf(-1) }
@@ -405,7 +405,7 @@ private fun UnifiedMusicApp() {
             yandexLoading = true; yandexError = null
             runCatching { ytMusicApi.fetchPlaylists() }
                 .onSuccess { ytPlaylists = it }
-                .onFailure { yandexError = it.message ?: "Ошибка плейлистов YT Music" }
+                .onFailure { yandexError = it.message ?: "Ошибка плейлистов YT" }
             yandexLoading = false
         }
     }
@@ -681,9 +681,57 @@ private fun UnifiedMusicApp() {
         playYandexTrack(YandexTrack(id = dl.id, title = dl.title, artist = dl.artist, albumId = null, durationMs = dl.durationMs, coverUrl = null))
     }
 
-    fun changeFavorite(id: String) {
-        favorites = if (id in favorites) favorites - id else favorites + id
-        preferences.edit().putStringSet("favorites", favorites).apply()
+    fun changeFavorite(item: MediaItem) {
+        savedStore.toggle(item)
+        favorites = savedStore.getKeys()
+    }
+
+    fun buildQueueItem(track: YandexTrack, offlinePath: String? = null): MediaItem {
+        val localFile = offlinePath?.let { java.io.File(it) }?.takeIf { it.exists() && it.length() > 0L }
+        val uriString = if (localFile != null) {
+            Uri.fromFile(localFile).toString()
+        } else {
+            val identifier = if (track.id.startsWith("yt_")) {
+                "ytmusic:" + track.id.removePrefix("yt_")
+            } else {
+                track.id
+            }
+            SavedTrack.buildUnresolvedUri(identifier, track.title, track.artist, track.durationMs)
+        }
+        val mediaId = when {
+            track.id.startsWith("yandex:") || track.id.startsWith("ytmusic:") -> track.id
+            else -> "yandex:${track.id}"
+        }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setExtras(android.os.Bundle().apply { putLong("durationMs", track.durationMs) })
+        track.coverUrl?.takeIf { it.isNotBlank() }?.let { metadata.setArtworkUri(Uri.parse(it)) }
+        return MediaItem.Builder()
+            .setUri(Uri.parse(uriString))
+            .setMediaId(mediaId)
+            .setMediaMetadata(metadata.build())
+            .build()
+    }
+
+    fun playYandexList(tracks: List<YandexTrack>, clicked: YandexTrack) {
+        val player = controller ?: return
+        if (tracks.isEmpty()) return
+        val offlinePaths = TrackDownloader.getDownloadedTracks(context).associate { it.id to it.audioPath }
+        val items = tracks.map { buildQueueItem(it, offlinePaths[it.id]) }
+        val startIndex = tracks.indexOfFirst { it.id == clicked.id }.coerceAtLeast(0).coerceIn(0, items.lastIndex)
+        player.setMediaItems(items, startIndex, 0L)
+        player.prepare()
+        player.play()
+    }
+
+    fun playSavedTracks(tracks: List<SavedTrack>, startIndex: Int) {
+        val player = controller ?: return
+        if (tracks.isEmpty()) return
+        val items = tracks.map { it.toMediaItem() }
+        player.setMediaItems(items, startIndex.coerceIn(0, items.lastIndex), 0L)
+        player.prepare()
+        player.play()
     }
 
     fun playTrack(index: Int) {
@@ -872,7 +920,7 @@ private fun UnifiedMusicApp() {
     }
 
     if (screen == "player") {
-        NativePlayerScreen(onBack = { screen = "main" })
+        NativePlayerScreen(controller = controller, onBack = { screen = "main" })
         return
     }
 
@@ -984,9 +1032,7 @@ private fun UnifiedMusicApp() {
     }
 
     if (showSpDialog) {
-                    if (showSpDialog) {
-                        SpotifyLoginDialog(onDismiss = { showSpDialog = false })
-                    }
+        SpotifyLoginDialog(onDismiss = { showSpDialog = false })
     }
 
     if (showYtCookieDialog) {
@@ -1123,7 +1169,7 @@ private fun UnifiedMusicApp() {
                 LaunchedEffect(waveAutoPlay, yandexWaveTracks) {
                     if (waveAutoPlay && yandexWaveTracks.isNotEmpty()) {
                         waveAutoPlay = false
-                        playYandexTrack(yandexWaveTracks.first())
+                        playYandexList(yandexWaveTracks, yandexWaveTracks.first())
                     }
                 }
                 fun startWave() {
@@ -1181,23 +1227,6 @@ private fun UnifiedMusicApp() {
                     source("queue", "Очередь (${queue.size})", selected = homeSource == "queue") {}
                 }
                 Spacer(Modifier.height(6.dp))
-                val homeDebugCount = when (homeSource) {
-                    "home" -> yandexLikedTracks.size + yandexChartTracks.size
-                    "wave" -> if (isYandexConnected) yandexWaveTracks.size else 0
-                    "spotify_home" -> if (spToken != null) spSavedTracks.size else 0
-                    "queue" -> queue.size
-                    "chart" -> if (isYandexConnected) yandexChartTracks.size else 0
-                    "likes" -> if (isYandexConnected) yandexLikedTracks.size else 0
-                    "yt" -> ytExploreTracks.size
-                    else -> 0
-                }
-                Text(
-                    text = "[tab=$homeSource | count=$homeDebugCount]",
-                    color = TextSecondary,
-                    fontSize = 10.sp,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-                Spacer(Modifier.height(4.dp))
                 if (homeSource == "home") {
                     fun openMix(id: String?) {
                         unifiedMixes = mixStore.getAll()
@@ -1233,7 +1262,13 @@ private fun UnifiedMusicApp() {
                             api = yandexApi,
                             liked = yandexLikedTracks,
                             chart = yandexChartTracks,
-                            onTrack = { playYandexTrack(it) },
+                            onTrack = { t ->
+                            when {
+                                yandexLikedTracks.any { it.id == t.id } -> playYandexList(yandexLikedTracks, t)
+                                yandexChartTracks.any { it.id == t.id } -> playYandexList(yandexChartTracks, t)
+                                else -> playYandexTrack(t)
+                            }
+                        },
                             modifier = Modifier.weight(1f),
                             playlists = mixStore.getAll(),
                             wave = {
@@ -1242,7 +1277,7 @@ private fun UnifiedMusicApp() {
                                         onSetting = { waveSetting = it; startWave() })
                                 }
                             },
-                            onFavorites = { openMix(favoritesList(mixStore).id) },
+                            onFavorites = { librarySource = "favorites"; onlyFavorites = true; tab = 2 },
                             onDownloads = { librarySource = "offline"; tab = 2 },
                             onChart = { homeSource = "chart"; loadYandexChart() },
                             onYoutube = { homeSource = "yt"; loadYtExplore() },
@@ -1311,7 +1346,7 @@ private fun UnifiedMusicApp() {
                 val libPills = buildList {
                     add(Triple("mixes", "Мои миксы (${unifiedMixes.size})") { librarySource = "mixes"; selectedMixId = null; unifiedMixes = mixStore.getAll() })
                     add(Triple("all", "Все треки") { librarySource = "all"; onlyFavorites = false })
-                    add(Triple("favorites", "Избранное") { librarySource = "favorites"; onlyFavorites = true })
+                    add(Triple("favorites", "Избранное (${favorites.size})") { librarySource = "favorites"; onlyFavorites = true })
                     if (isYandexConnected) {
                         add(Triple("yandex", "Яндекс") { librarySource = "yandex"; if (yandexLikedTracks.isEmpty()) loadYandexLiked() })
                         add(Triple("playlists", "Плейлисты") { librarySource = "playlists"; selectedPlaylist = null; if (yandexPlaylists.isEmpty()) loadYandexPlaylists() })
@@ -1350,7 +1385,7 @@ private fun UnifiedMusicApp() {
                     onAddToMixClick = { tracksToMerge = listOf(it) },
                     onLyricsClick = { lyricsTrackDialog = it },
                     onDownloadClick = { downloadYandexTrack(it) },
-                    onTrackClick = { playYandexTrack(it) }
+                    onTrackClick = { playYandexList(yandexWaveTracks, it) }
                 )
             } else if (tab == 0 && homeSource == "spotify_home") {
                 YandexTrackList(
@@ -1384,7 +1419,7 @@ private fun UnifiedMusicApp() {
                     val stats = remember(tick) {
                         fun dirBytes(f: java.io.File?): Long = f?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
                         val lyr = dirBytes(java.io.File(context.filesDir, "lyrics_cache"))
-                        val exo = dirBytes(java.io.File(context.cacheDir, "media3")) + dirBytes(java.io.File(context.cacheDir, "exo_cache"))
+                        val exo = dirBytes(java.io.File(context.cacheDir, "media3_audio_cache")) + dirBytes(java.io.File(context.cacheDir, "exo_cache"))
                         val dl = TrackDownloader.getDownloadedTracks(context).sumOf { it.sizeBytes }
                         Triple(lyr, exo, dl)
                     }
@@ -1399,7 +1434,7 @@ private fun UnifiedMusicApp() {
                             Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { java.io.File(context.filesDir, "lyrics_cache").deleteRecursively(); tick++ }, modifier = Modifier.weight(1f)) { Text("Очистить тексты", fontSize = 12.sp) }
-                                OutlinedButton(onClick = { java.io.File(context.cacheDir, "media3").deleteRecursively(); java.io.File(context.cacheDir, "exo_cache").deleteRecursively(); tick++ }, modifier = Modifier.weight(1f)) { Text("Очистить кэш", fontSize = 12.sp) }
+                                OutlinedButton(onClick = { java.io.File(context.cacheDir, "media3_audio_cache").deleteRecursively(); java.io.File(context.cacheDir, "exo_cache").deleteRecursively(); tick++ }, modifier = Modifier.weight(1f)) { Text("Очистить кэш", fontSize = 12.sp) }
                             }
                         }
                     }
@@ -1458,7 +1493,7 @@ private fun UnifiedMusicApp() {
                                         Text("Выйти", color = PinkAccent)
                                     }
                                 } else {
-                                    Text(text = "Вход через Яндекс ID по коду устройства", color = TextSecondary)
+                                    Text(text = "Вход через Яндекс ID (WebView) или по токену", color = TextSecondary)
                                     Spacer(Modifier.height(12.dp))
                                     Button(
                                         onClick = { showYandexAuthDialog = true },
@@ -1523,18 +1558,6 @@ private fun UnifiedMusicApp() {
                             OutlinedButton(onClick = { ytCookieInput = ytCookie.orEmpty(); showYtCookieDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                                 Text(if (ytCookie != null) "Обновить вход YT Music" else "Войти в YouTube Music", color = Accent)
                             }
-                    if (true) {
-                        FilterChip(
-                            selected = librarySource == "spotify",
-                            onClick = { librarySource = "spotify"; if (spSavedTracks.isEmpty()) loadSpSaved() },
-                            label = { Text("Spotify") }
-                        )
-                        FilterChip(
-                            selected = librarySource == "sp_playlists",
-                            onClick = { librarySource = "sp_playlists"; selectedSpPlaylist = null; if (spPlaylists.isEmpty()) loadSpPlaylists() },
-                            label = { Text("SP Плейлисты") }
-                        )
-                    }
                     if (ytCookie != null) {
                                 TextButton(onClick = { ytCookieStore.clear(); ytCookie = null; ytLikedTracks = emptyList() }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Удалить Cookie", color = PinkAccent, fontSize = 13.sp)
@@ -1556,6 +1579,62 @@ private fun UnifiedMusicApp() {
                         }
                     }
                     item { Spacer(Modifier.height(16.dp)) }
+                }
+            } else if (tab == 2 && librarySource == "favorites") {
+                val savedItems = remember(favorites) { savedStore.getAll() }
+                if (savedItems.isEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(Icons.Default.FavoriteBorder, contentDescription = null, tint = PinkAccent, modifier = Modifier.size(58.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text("В избранном пока пусто", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text("Нажимайте на сердечко в плеере или списке треков — сохранится сам трек, а не только очередь.", color = TextSecondary, fontSize = 13.sp)
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth().weight(1f)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("${savedItems.size} сохранённых треков", color = TextSecondary, fontSize = 13.sp)
+                            Row {
+                                TextButton(onClick = { playSavedTracks(savedItems.shuffled(), 0) }) { Text("Перемешать", color = Accent, fontSize = 13.sp) }
+                                Button(onClick = { playSavedTracks(savedItems, 0) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                                    Text("▶ Играть", fontSize = 13.sp)
+                                }
+                            }
+                        }
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            itemsIndexed(savedItems, key = { _, item -> item.key }) { index, item ->
+                                Surface(
+                                    onClick = { playSavedTracks(savedItems, index) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = if (index == currentIndex && item.mediaId == queue.getOrNull(currentIndex)?.mediaId) Color(0xFF392754) else Panel,
+                                    shape = RoundedCornerShape(18.dp)
+                                ) {
+                                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(item.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(item.artist, color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        IconButton(onClick = {
+                                            savedStore.remove(item.key)
+                                            favorites = savedStore.getKeys()
+                                        }) {
+                                            Icon(Icons.Default.Favorite, contentDescription = "Убрать из избранного", tint = PinkAccent)
+                                        }
+                                    }
+                                }
+                            }
+                            item { Spacer(Modifier.height(12.dp)) }
+                        }
+                    }
                 }
             } else if (tab == 2 && librarySource == "offline") {
                 if (downloadedTracks.isEmpty()) {
@@ -1668,7 +1747,7 @@ private fun UnifiedMusicApp() {
                                 for (tr in miss) { runCatching { downloadingTrackId = tr.id; val r = streamResolver.resolve(tr.title, tr.artist, tr.durationMs); TrackDownloader.downloadTrack(context, tr, r.url, yandexApi?.downloadCoverBytes(tr.coverUrl)); downloadedTracks = TrackDownloader.getDownloadedTracks(context) } }
                                 downloadingTrackId = null; Toast.makeText(context, "Готово!", Toast.LENGTH_SHORT).show()
                             } }) { Text("⬇ Скачать всё", color = Accent, fontSize = 12.sp) }
-                            TextButton(onClick = { activeMix.tracks.forEach { playYandexTrack(it) } }) { Text("▶ Играть", color = Accent) }
+                            TextButton(onClick = { activeMix.tracks.firstOrNull()?.let { playYandexList(activeMix.tracks, it) } }) { Text("▶ Играть", color = Accent) }
                         }
                     }
                     YandexTrackList(
@@ -1687,7 +1766,7 @@ private fun UnifiedMusicApp() {
                         onAddToMixClick = { tracksToMerge = listOf(it) },
                     onLyricsClick = { lyricsTrackDialog = it },
                         onDownloadClick = { downloadYandexTrack(it) },
-                        onTrackClick = { playYandexTrack(it) }
+                        onTrackClick = { playYandexList(activeMix.tracks, it) }
                     )
                 }
             } else if (tab == 2 && librarySource == "sp_playlists" && selectedSpPlaylist == null && spToken != null) {
@@ -1808,7 +1887,7 @@ private fun UnifiedMusicApp() {
                     onDownloadClick = { downloadYandexTrack(it) },
                     onAddToMixClick = { tracksToMerge = listOf(it) },
                     onLyricsClick = { lyricsTrackDialog = it },
-                    onTrackClick = { playYandexTrack(it) }
+                    onTrackClick = { playYandexList(activeYandexTracks, it) }
                 )
             } else {
                 val visibleTracks = queue.withIndex().filter { indexed ->
@@ -1903,7 +1982,7 @@ private fun UnifiedMusicApp() {
                                         Text(text = artist, color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
 
-                                    IconButton(onClick = { changeFavorite(item.mediaId) }) {
+                                    IconButton(onClick = { changeFavorite(item) }) {
                                         Icon(
                                             imageVector = if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                             contentDescription = "Избранное",
@@ -1947,6 +2026,19 @@ private fun UnifiedMusicApp() {
                             Text(text = currentTitle, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(3.dp))
                             Text(text = currentArtist, color = TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+
+                        IconButton(
+                            onClick = { controller?.currentMediaItem?.let { changeFavorite(it) } },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            val isLiked = (controller?.currentMediaItem?.mediaId ?: "") in favorites
+                            Icon(
+                                imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                contentDescription = "Избранное",
+                                tint = PinkAccent,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
 
                         IconButton(

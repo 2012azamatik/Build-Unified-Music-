@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import com.anyclaw.unifiedmusic.data.playlist.UnifiedPlaylist
 import com.anyclaw.unifiedmusic.data.playlist.UnifiedPlaylistStore
 import com.anyclaw.unifiedmusic.data.yandex.YandexTrack
+import com.anyclaw.unifiedmusic.data.player.SavedTrack
+import com.anyclaw.unifiedmusic.data.player.SavedTrackStore
 
 const val FAVORITES = "Любимое"
 
@@ -40,16 +42,14 @@ fun favoritesList(store: UnifiedPlaylistStore): UnifiedPlaylist =
 @Composable
 fun FavoriteButton(track: YandexTrack) {
     val context = LocalContext.current
-    val store = remember { UnifiedPlaylistStore(context) }
-    var liked by remember(track.id) {
-        mutableStateOf(store.getAll().any { p -> p.title == FAVORITES && p.tracks.any { it.id == track.id } })
+    val store = remember { SavedTrackStore(context) }
+    val savedTrack = remember(track.id, track.title, track.artist, track.durationMs, track.coverUrl) {
+        SavedTrack.fromYandexTrack(track)
     }
-    IconButton(onClick = {
-        val list = favoritesList(store)
-        if (liked) store.removeTrack(list.id, track.id) else store.mergeTracksInto(list.id, listOf(track))
-        liked = !liked
-    }, modifier = Modifier.size(36.dp)) {
-        Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Любимое",
+    SavedTrackStore.revision
+    val liked = store.containsTrack(savedTrack)
+    IconButton(onClick = { store.toggleTrack(savedTrack) }, modifier = Modifier.size(36.dp)) {
+        Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Избранное",
             tint = Color(0xFFFF85AD))
     }
 }

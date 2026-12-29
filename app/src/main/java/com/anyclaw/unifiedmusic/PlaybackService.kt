@@ -11,6 +11,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -33,6 +34,16 @@ class PlaybackService : MediaSessionService() {
 
     private var session: MediaSession? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val failedItemIds = mutableSetOf<String>()
+    private var errorWindowStartedAt = 0L
+    private var errorCountInWindow = 0
+
+    private val tickerRunnable = object : Runnable {
+        override fun run() {
+            checkSleepTimer()
+            mainHandler.postDelayed(this, 5000L)
+        }
+    }
 
     private val saveRunnable = object : Runnable {
         override fun run() {
@@ -71,7 +82,7 @@ class PlaybackService : MediaSessionService() {
 
                 val title = uri.getQueryParameter("title").orEmpty()
                 val artist = uri.getQueryParameter("artist").orEmpty()
-                val durationMs = uri.getQueryParameter("durationMs")?.toLongOrNull() ?: 0L
+                val durationMs = uri.getQueryParameter("durationMs")?.toLongOrNull()?.let { it } ?: 0L
 
                 var resolvedUrl: String? = null
                 val exception = runCatching {
@@ -132,6 +143,7 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         restorePlaybackState(player)
+        player.setPlaybackSpeed(PlayerSettings.getPlaybackSpeed(this))
 
         player.addListener(object : Player.Listener {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -139,12 +151,29 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val sleepTrackId = PlayerSettings.getSleepTrackMediaId(this@PlaybackService)
+                if (!sleepTrackId.isNullOrBlank() && mediaItem != null && mediaItem.mediaId != sleepTrackId) {
+                    player.pause()
+                    PlayerSettings.clearSleep(this@PlaybackService)
+                }
                 savePlaybackState()
             }
 
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && PlayerSettings.getSleepTrackMediaId(this@PlaybackService) != null) {
+                    PlayerSettings.clearSleep(this@PlaybackService)
+                }
+            }
 
+            override fun onPlayerError(error: PlaybackException) {
+                handlePlaybackError(player)
+                savePlaybackState()
+            }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    player.currentMediaItem?.mediaId?.let { failedItemIds.remove(it) }
+                }
                 savePlaybackState()
                 mainHandler.removeCallbacks(saveRunnable)
                 if (isPlaying) {
@@ -167,6 +196,46 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, player)
             .setSessionActivity(pendingIntent)
             .build()
+        mainHandler.postDelayed(tickerRunnable, 5000L)
+    }
+
+    private fun checkSleepTimer() {
+        val until = PlayerSettings.getSleepUntilMs(this)
+        if (until > 0L && System.currentTimeMillis() >= until) {
+            session?.player?.pause()
+            PlayerSettings.clearSleep(this)
+            savePlaybackState()
+        }
+    }
+
+    private fun handlePlaybackError(player: ExoPlayer) {
+        if (!PlayerSettings.isAutoSkipEnabled(this)) return
+        val now = System.currentTimeMillis()
+        if (now - errorWindowStartedAt > 30_000L) {
+            errorWindowStartedAt = now
+            errorCountInWindow = 0
+        }
+        errorCountInWindow++
+        player.currentMediaItem?.mediaId?.let { failedItemIds.add(it) }
+        val count = player.mediaItemCount
+        if (errorCountInWindow > 5 || count <= 1) return
+
+        val startIndex = player.currentMediaItemIndex.coerceAtLeast(0)
+        for (step in 1..count) {
+            val candidateIndex = (startIndex + step) % count
+            if (candidateIndex == startIndex) continue
+            val candidate = player.getMediaItemAt(candidateIndex)
+            if (candidate.mediaId !in failedItemIds) {
+                mainHandler.post {
+                    runCatching {
+                        player.seekToDefaultPosition(candidateIndex)
+                        player.prepare()
+                        player.play()
+                    }
+                }
+                return
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -189,6 +258,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(saveRunnable)
+        mainHandler.removeCallbacks(tickerRunnable)
         savePlaybackState()
         session?.run {
             player.release()
@@ -257,6 +327,8 @@ class PlaybackService : MediaSessionService() {
         val root = JSONObject().apply {
             put("index", player.currentMediaItemIndex)
             put("position", player.currentPosition.coerceAtLeast(0L))
+            put("repeatMode", player.repeatMode)
+            put("shuffle", player.shuffleModeEnabled)
             put("items", itemsArray)
         }
 
@@ -334,6 +406,11 @@ class PlaybackService : MediaSessionService() {
             val index = root.optInt("index", 0).coerceIn(0, items.lastIndex)
             val position = root.optLong("position", 0L).coerceAtLeast(0L)
 
+            player.repeatMode = root.optInt("repeatMode", Player.REPEAT_MODE_OFF).let { mode ->
+                if (mode in 0..2) mode else Player.REPEAT_MODE_OFF
+            }
+            player.shuffleModeEnabled = root.optBoolean("shuffle", false)
+            player.playWhenReady = false
             player.setMediaItems(items, index, position)
             player.prepare()
         }
