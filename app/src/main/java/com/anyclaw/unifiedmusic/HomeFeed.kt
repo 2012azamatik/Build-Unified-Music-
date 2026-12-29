@@ -46,10 +46,9 @@ fun FavoriteButton(track: YandexTrack) {
     val savedTrack = remember(track.id, track.title, track.artist, track.durationMs, track.coverUrl) {
         SavedTrack.fromYandexTrack(track)
     }
-    var liked by remember(savedTrack.key) { mutableStateOf(store.containsTrack(savedTrack)) }
-    IconButton(onClick = {
-        liked = store.toggleTrack(savedTrack)
-    }, modifier = Modifier.size(36.dp)) {
+    SavedTrackStore.revision
+    val liked = store.containsTrack(savedTrack)
+    IconButton(onClick = { store.toggleTrack(savedTrack) }, modifier = Modifier.size(36.dp)) {
         Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Избранное",
             tint = Color(0xFFFF85AD))
     }

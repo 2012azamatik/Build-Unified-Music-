@@ -2,6 +2,9 @@ package com.anyclaw.unifiedmusic.data.player
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.anyclaw.unifiedmusic.data.playlist.UnifiedPlaylistStore
@@ -10,10 +13,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 
-/**
- * Persistent favorites with full metadata and non-expiring playback URIs.
- * Online streams are stored as unresolved:// tokens and re-resolved by PlaybackService on demand.
- */
 data class SavedTrack(
     val key: String,
     val mediaId: String,
@@ -194,17 +193,20 @@ class SavedTrackStore(context: Context) {
             nowLiked = true
         }
         saveAll(list)
+        revision++
         return nowLiked
     }
 
     fun remove(key: String) {
         val filtered = getAll().filterNot { it.key == key || it.mediaId == key }
         saveAll(filtered)
+        revision++
     }
 
     fun removeMediaId(mediaId: String) {
         val filtered = getAll().filterNot { it.mediaId == mediaId || it.key == mediaId }
         saveAll(filtered)
+        revision++
     }
 
     private fun saveAll(list: List<SavedTrack>) {
@@ -228,5 +230,8 @@ class SavedTrackStore(context: Context) {
         private const val PREFS_NAME = "muzon_saved_tracks_v1"
         private const val KEY_ITEMS = "items"
         private const val KEY_MIGRATED = "migrated_legacy_favorites"
+
+        var revision by mutableIntStateOf(0)
+            private set
     }
 }
