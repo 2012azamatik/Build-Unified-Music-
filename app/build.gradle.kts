@@ -26,14 +26,6 @@ android {
 
     buildTypes {
         getByName("release") {
-            val keystorePath = System.getenv("KEYSTORE_PATH") ?: project.findProperty("KEYSTORE_PATH") as? String
-            val storePass = System.getenv("KEYSTORE_PASSWORD") ?: project.findProperty("KEYSTORE_PASSWORD") as? String
-            val alias = System.getenv("KEY_ALIAS") ?: project.findProperty("KEY_ALIAS") as? String
-            val keyPass = System.getenv("KEY_PASSWORD") ?: project.findProperty("KEY_PASSWORD") as? String
-
-            if (keystorePath.isNullOrBlank() || !file(keystorePath).exists() || storePass.isNullOrBlank() || alias.isNullOrBlank() || keyPass.isNullOrBlank()) {
-                throw IllegalStateException("Release signing configuration is missing! Keystore path, password, alias, or key password is not provided or invalid.")
-            }
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -107,4 +99,14 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.0.4")
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+}
+
+gradle.taskGraph.whenReady {
+    val release = allTasks.any {
+        it.project == project && it.name.contains("Release")
+    }
+    if (release && android.signingConfigs
+            .getByName("release").storeFile == null) {
+        throw GradleException("Нет ключа подписи release")
+    }
 }

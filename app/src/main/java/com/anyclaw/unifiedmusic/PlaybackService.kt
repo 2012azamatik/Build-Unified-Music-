@@ -223,9 +223,12 @@ class PlaybackService : MediaSessionService() {
 
             val isYt = uri.contains("googlevideo.com", ignoreCase = true) || uri.contains("youtube.com/watch?", ignoreCase = true) || mediaId.startsWith("ytmusic:")
             val storedUri = if (isYt) {
-                val videoId = mediaId.removePrefix("ytmusic:").takeIf { it.isNotBlank() }
-                    ?: Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(uri)?.groupValues?.getOrNull(1)
-                val identifier = videoId?.takeIf { it.isNotBlank() } ?: mediaId.takeIf { it.isNotBlank() } ?: uri
+                val identifier = if (mediaId.startsWith("ytmusic:")) {
+                    mediaId
+                } else {
+                    val videoId = Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(uri)?.groupValues?.getOrNull(1)
+                    videoId?.takeIf { it.isNotBlank() } ?: mediaId.takeIf { it.isNotBlank() } ?: uri
+                }
                 val encodedId = java.net.URLEncoder.encode(identifier, "UTF-8")
                 Uri.Builder()
                     .scheme("unresolved")
@@ -297,9 +300,12 @@ class PlaybackService : MediaSessionService() {
                 // При восстановлении очереди оставляем такие треки в очереди со специальным маркером/плейсхолдером URI:
                 // `unresolved://track/<mediaId в URL-кодировке>`
                 val finalUri = if (uriString.contains("googlevideo.com") || uriString.contains("youtube.com/watch")) {
-                    val vId = mediaId.removePrefix("ytmusic:").takeIf { it.isNotBlank() }
-                        ?: Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(uriString)?.groupValues?.getOrNull(1)
-                    val identifier = vId?.takeIf { it.isNotBlank() } ?: mediaId.takeIf { it.isNotBlank() } ?: uriString
+                    val identifier = if (mediaId.startsWith("ytmusic:")) {
+                        mediaId
+                    } else {
+                        val vId = Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(uriString)?.groupValues?.getOrNull(1)
+                        vId?.takeIf { it.isNotBlank() } ?: mediaId.takeIf { it.isNotBlank() } ?: uriString
+                    }
                     val encodedId = java.net.URLEncoder.encode(identifier, "UTF-8")
                     Uri.Builder()
                         .scheme("unresolved")
