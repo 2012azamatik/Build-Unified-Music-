@@ -28,7 +28,7 @@ fun YtMusicWebLoginDialog(
     onDismiss: () -> Unit,
     onCookieCaptured: (String) -> Unit
 ) {
-    val authUrl = "https://google.com"
+    val authUrl = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F"
     var isLoading by remember { mutableStateOf(true) }
     var captured by remember { mutableStateOf(false) }
 
@@ -96,7 +96,7 @@ fun YtMusicWebLoginDialog(
                         settings.domStorageEnabled = true
                         settings.databaseEnabled = true
                         settings.userAgentString =
-                            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         webViewClient = object : WebViewClient() {

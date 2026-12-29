@@ -77,7 +77,6 @@ class PlaybackService : MediaSessionService() {
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(PlaybackCacheHolder.get(this))
             .setUpstreamDataSourceFactory(resolvingDataSourceFactory)
-            .setCacheWriteDataSinkFactory(null)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         val player = ExoPlayer.Builder(this)
@@ -193,7 +192,7 @@ class PlaybackService : MediaSessionService() {
         runCatching {
             val root = JSONObject(raw)
             val itemsArray = root.optJSONArray("items") ?: return
-            if (raw.contains("nyan.mp3") || raw.contains("googlevideo.com")) {
+            if (raw.contains("nyan.mp3")) {
                 prefs.edit().remove(KEY_STATE).apply()
                 return
             }
@@ -214,8 +213,15 @@ class PlaybackService : MediaSessionService() {
                 if (artist != null) metadataBuilder.setArtist(artist)
                 if (artworkUri != null) metadataBuilder.setArtworkUri(Uri.parse(artworkUri))
 
+                val finalUri = if (uriString.contains("googlevideo.com") && mediaId.startsWith("ytmusic:")) {
+                    // Используем заглушку URI, а Media3/StreamResolver обновит ссылку перед воспроизведением или сохраняем исходный URI
+                    uriString
+                } else {
+                    uriString
+                }
+
                 items += MediaItem.Builder()
-                    .setUri(Uri.parse(uriString))
+                    .setUri(Uri.parse(finalUri))
                     .setMediaId(mediaId)
                     .setMediaMetadata(metadataBuilder.build())
                     .build()
