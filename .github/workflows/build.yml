@@ -50,11 +50,16 @@ jobs:
 
       - name: Build debug and release APK
         env:
-          KEYSTORE_PATH: app/release_ci.keystore
+          KEYSTORE_PATH: ${{ github.workspace }}/app/release_ci.keystore
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleDebug assembleRelease --no-daemon
+        run: |
+          if [ ! -f "$KEYSTORE_PATH" ]; then
+            echo "Error: Keystore file not found at $KEYSTORE_PATH"
+            exit 1
+          fi
+          gradle assembleDebug assembleRelease --no-daemon
 
       - name: Show keystore fingerprint
         env:

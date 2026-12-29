@@ -139,7 +139,20 @@ fun YandexAuthDialog(
                                     webViewClient = object : WebViewClient() {
                                         private fun checkUrlForToken(url: String?): Boolean {
                                             if (url == null) return false
-                                            val fragment = Uri.parse(url).fragment
+                                            val parsedUri = Uri.parse(url)
+                                            val scheme = parsedUri.scheme
+                                            if (!scheme.equals("https", ignoreCase = true)) return false
+
+                                            val host = parsedUri.host ?: return false
+                                            // 4. Яндекс: принимай токен только по https и с доменов yandex.ru, yandex.com, yandex.kz или их поддоменов.
+                                            // Не ограничивайся oauth.yandex.ru: редирект может идти на другой хост.
+                                            val isOfficialYandex = host.equals("yandex.ru", ignoreCase = true) || host.endsWith(".yandex.ru") ||
+                                                host.equals("yandex.com", ignoreCase = true) || host.endsWith(".yandex.com") ||
+                                                host.equals("yandex.kz", ignoreCase = true) || host.endsWith(".yandex.kz")
+
+                                            if (!isOfficialYandex) return false
+
+                                            val fragment = parsedUri.fragment
                                             if (!fragment.isNullOrBlank()) {
                                                 val params = fragment.split("&")
                                                 for (param in params) {
