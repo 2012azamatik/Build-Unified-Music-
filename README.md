@@ -11,7 +11,7 @@
 ![Media3](https://shields.io)
 ![GitHub Actions](https://shields.io)
 
-[⬇️ Скачать последний APK / Download Latest APK](https://github.com)
+[⬇️ Скачать последний APK / Download Latest APK](https://github.com/2012azamatik/Build-Unified-Music-/releases/latest)
 
 [🇷🇺 Русский](#-русский) • [🇬🇧 English](#-english)
 
@@ -23,9 +23,9 @@
 
 ### ✨ Возможности
 * **Три каталога в одном приложении:**
-  * **Яндекс Музыка:** вход по коду устройства (Device Flow) или токену, бесконечная **«Моя волна»**, чарты, «Мне нравится», личные плейлисты и поиск.
+  * **Яндекс Музыка:** вход через встроенное окно OAuth (WebView) или ручной ввод токена, бесконечная **«Моя волна»**, чарты, «Мне нравится», личные плейлисты и поиск.
   * **YouTube Music:** поиск треков и раздел новинок без входа, а также встроенный вход в Google для личных лайков.
-  * **Spotify:** авторизация через **OAuth 2.0 PKCE**, поиск и «Любимые треки».
+  * **Spotify:** авторизация через встроенный WebView и гостевой режим, поиск и плейлисты.
 * **Каскадный резолвер потоков (`YouTubeStreamResolver`):**
   1. **NewPipeExtractor** — прямое извлечение аудиопотоков (`opus` / `aac`).
   2. **Piped API** — резервный каскад серверов с поддержкой прокси.
@@ -39,13 +39,14 @@
   * Тексты песен через **LrcLib** с локальным кэшем, системный эквалайзер и таймер сна.
 
 ### 🚀 Установка и сборка
-1. **Готовый APK:** перейдите по [ссылке на последнюю успешную сборку](https://github.com), откройте верхний запуск и скачайте артефакт `app-debug`.
-2. **Сборка из исходников:**
+1. **Готовый APK:** скачайте файл `UnifiedMusic-latest.apk` со страницы [последнего релиза](https://github.com/2012azamatik/Build-Unified-Music-/releases/latest). Либо откройте [последний запуск GitHub Actions](https://github.com/2012azamatik/Build-Unified-Music-/actions/workflows/build.yml) и скачайте артефакт `unified-music-apks`.
+2. **Сборка из исходников** (нужны JDK 17, Android SDK 34 и установленный Gradle 8.4+):
    ```bash
-   git clone https://github.com
+   git clone https://github.com/2012azamatik/Build-Unified-Music-.git
    cd Build-Unified-Music-
-   ./gradlew assembleDebug
+   gradle assembleDebug
    ```
+   Готовый файл появится в `app/build/outputs/apk/debug/app-debug.apk`.
 
 ---
 
@@ -53,9 +54,9 @@
 
 ### ✨ Features
 * **Three Music Services in One App:**
-  * **Yandex Music:** Device Flow / token login, infinite **My Wave** stream, charts, Liked Tracks, personal playlists, and search.
+  * **Yandex Music:** sign-in via built-in OAuth WebView or manual token entry, infinite **My Wave** stream, charts, Liked Tracks, personal playlists, and search.
   * **YouTube Music:** Song search and Explore feed without login, plus built-in Google WebView login for liked tracks.
-  * **Spotify:** **OAuth 2.0 PKCE** authentication, catalog search, and Saved Tracks.
+  * **Spotify:** built-in WebView sign-in and guest mode, catalog search, and playlists.
 * **Cascading Stream Resolver (`YouTubeStreamResolver`):**
   1. **NewPipeExtractor** — direct audio stream extraction (`opus` / `aac`).
   2. **Piped API** — multi-instance fallback with proxy support.
@@ -69,10 +70,11 @@
   * **LrcLib** lyrics with offline cache, system Equalizer, and Sleep Timer.
 
 ### 🚀 Download & Build
-1. **Pre-built APK:** Open the [latest successful workflow run](https://github.com) and download the `app-debug` artifact.
-2. **Build from source:**
+1. **Pre-built APK:** Download `UnifiedMusic-latest.apk` from the [latest release](https://github.com/2012azamatik/Build-Unified-Music-/releases/latest). Alternatively, open the [latest GitHub Actions run](https://github.com/2012azamatik/Build-Unified-Music-/actions/workflows/build.yml) and download the `unified-music-apks` artifact.
+2. **Build from source** (requires JDK 17, Android SDK 34, and Gradle 8.4+ installed):
    ```bash
-   git clone https://github.com
+   git clone https://github.com/2012azamatik/Build-Unified-Music-.git
    cd Build-Unified-Music-
-   ./gradlew assembleDebug
+   gradle assembleDebug
    ```
+   Output APK: `app/build/outputs/apk/debug/app-debug.apk`.
