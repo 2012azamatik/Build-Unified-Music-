@@ -1,2 +1,0 @@
-Backup branch: backup/main-2026-12-30 (4fe658787f6ceded584fe735194ece87a656ee52)
-Backup APK digest: sha256:b1bcbe6d41bfa0b143403c36dd3c60344ac097d003716b3b5bfe8614b1f2d577
