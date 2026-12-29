@@ -5,7 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,9 +26,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anyclaw.unifiedmusic.data.auth.YandexDeviceAuth
+import androidx.compose.ui.viewinterop.AndroidView
+import com.anyclaw.unifiedmusic.data.yandex.YandexMusicApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val YANDEX_CLIENT_ID = "23cabbbdc6cd418abb4b39c32c41195d"
+private const val YANDEX_AUTH_URL = "https://oauth.yandex.ru/authorize?response_type=token&client_id=$YANDEX_CLIENT_ID"
+private const val CHROME_USER_AGENT = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
 @Composable
 fun YandexAuthDialog(
@@ -31,38 +42,47 @@ fun YandexAuthDialog(
     onSuccess: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var userCode by remember { mutableStateOf("") }
-    var verifyUrl by remember { mutableStateOf("https://oauth.yandex.ru/device") }
-    var statusText by remember { mutableStateOf("Получение кода...") }
+    val scope = rememberCoroutineScope()
+
+    var showManualInput by remember { mutableStateOf(false) }
+    var manualToken by remember { mutableStateOf("") }
+    var isLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
+    var isVerifying by remember { mutableStateOf(false) }
 
-    val auth = remember { YandexDeviceAuth(YANDEX_CLIENT_ID) }
+    fun processToken(rawToken: String) {
+        val cleanToken = rawToken.trim().let {
+            if (it.startsWith("OAuth ", ignoreCase = true)) it.substring(6).trim() else it
+        }
+        if (cleanToken.isBlank()) {
+            errorText = "Токен пустой"
+            return
+        }
+        if (isVerifying) return
+        isVerifying = true
+        isLoading = true
+        errorText = null
 
-    DisposableEffect(Unit) {
-        auth.start(
-            onCode = { code, url ->
-                userCode = code
-                if (url.isNotBlank()) verifyUrl = url
-                statusText = "Введи этот код на открывшейся странице Яндекса"
-                isLoading = false
-            },
-            onStatus = { msg ->
-                statusText = msg
-            },
-            onSuccess = { token ->
-                isLoading = false
-                Toast.makeText(context, "Яндекс ID подключён!", Toast.LENGTH_SHORT).show()
-                onSuccess(token)
-            },
-            onError = { err ->
-                isLoading = false
-                errorText = err
+        scope.launch {
+            try {
+                val api = YandexMusicApi(cleanToken)
+                val status = api.fetchAccountStatus()
+                if (status.uid <= 0L) {
+                    throw IllegalStateException("Сессия Яндекс Музыки устарела или недействительна. Войдите в аккаунт заново")
+                }
+                withContext(Dispatchers.Main) {
+                    isLoading = false
+                    isVerifying = false
+                    Toast.makeText(context, "Яндекс ID подключён!", Toast.LENGTH_SHORT).show()
+                    onSuccess(cleanToken)
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    isLoading = false
+                    isVerifying = false
+                    errorText = e.message ?: "Сессия Яндекс Музыки устарела или недействительна. Войдите в аккаунт заново"
+                }
             }
-        )
-
-        onDispose {
-            auth.cancel()
         }
     }
 
@@ -71,7 +91,7 @@ fun YandexAuthDialog(
         containerColor = Color(0xFF211D2D),
         title = {
             Text(
-                text = "Вход в Яндекс ID",
+                text = "Вход в Яндекс Музыку",
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
                 fontSize = 20.sp
@@ -79,94 +99,155 @@ fun YandexAuthDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.85f),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (userCode.isNotBlank()) {
-                    Text(
-                        text = "Код подтверждения:",
-                        color = Color(0xFFB6AFC8),
-                        fontSize = 14.sp
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        color = Color(0xFF322445),
-                        shape = RoundedCornerShape(12.dp)
+                if (isVerifying || isLoading && !showManualInput) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = userCode,
-                            color = Color(0xFFFFD600),
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 3.sp,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Yandex Code", userCode))
-                                Toast.makeText(context, "Код скопирован", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Копировать", fontSize = 12.sp)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = Color(0xFFC29AFF), modifier = Modifier.size(40.dp))
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (isVerifying) "Проверка аккаунта..." else "Загрузка...",
+                                color = Color(0xFFB6AFC8),
+                                fontSize = 14.sp
+                            )
                         }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.userAgentString = CHROME_USER_AGENT
+                                    settings.loadWithOverviewMode = true
+                                    settings.useWideViewPort = true
 
-                        Button(
-                            onClick = {
-                                runCatching {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(verifyUrl))
-                                    context.startActivity(intent)
+                                    webViewClient = object : WebViewClient() {
+                                        private fun checkUrlForToken(url: String?): Boolean {
+                                            if (url == null) return false
+                                            val fragment = Uri.parse(url).fragment
+                                            if (!fragment.isNullOrBlank()) {
+                                                val params = fragment.split("&")
+                                                for (param in params) {
+                                                    val parts = param.split("=")
+                                                    if (parts.size == 2 && parts[0] == "access_token") {
+                                                        val token = parts[1]
+                                                        if (token.isNotBlank()) {
+                                                            // Stop loading immediately
+                                                            stopLoading()
+                                                            // Clear sensitive cookies/cache
+                                                            runCatching {
+                                                                CookieManager.getInstance().removeAllCookies(null)
+                                                                CookieManager.getInstance().flush()
+                                                                WebStorage.getInstance().deleteAllData()
+                                                                clearCache(true)
+                                                            }
+                                                            processToken(token)
+                                                            return true
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            return false
+                                        }
+
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: android.webkit.WebResourceRequest?
+                                        ): Boolean {
+                                            val url = request?.url?.toString()
+                                            if (checkUrlForToken(url)) return true
+                                            return super.shouldOverrideUrlLoading(view, request)
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            super.onPageFinished(view, url)
+                                            checkUrlForToken(url)
+                                        }
+
+                                        override fun doUpdateVisitedHistory(
+                                            view: WebView?,
+                                            url: String?,
+                                            isReload: Boolean
+                                        ) {
+                                            super.doUpdateVisitedHistory(view, url, isReload)
+                                            checkUrlForToken(url)
+                                        }
+                                    }
+
+                                    loadUrl(YANDEX_AUTH_URL)
                                 }
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                errorText?.let { err ->
+                    Text(
+                        text = err,
+                        color = Color(0xFFFF85AD),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+
+                TextButton(
+                    onClick = { showManualInput = !showManualInput }
+                ) {
+                    Text(
+                        text = if (showManualInput) "Скрыть ввод токена" else "Ввести токен вручную",
+                        color = Color(0xFFC29AFF),
+                        fontSize = 13.sp
+                    )
+                }
+
+                AnimatedVisibility(visible = showManualInput) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = manualToken,
+                            onValueChange = { manualToken = it },
+                            label = { Text("OAuth-токен Яндекса", color = Color(0xFFB6AFC8)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Color(0xFFC29AFF),
+                                unfocusedBorderColor = Color(0xFF53486B),
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = { processToken(manualToken) },
+                            modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFFFFD600),
                                 contentColor = Color.Black
                             )
                         ) {
-                            Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Открыть", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Сохранить токен", fontWeight = FontWeight.Bold)
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
-                }
-
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        color = Color(0xFFC29AFF),
-                        modifier = Modifier.size(36.dp)
-                    )
-                    Spacer(Modifier.height(10.dp))
-                }
-
-                Text(
-                    text = statusText,
-                    color = Color(0xFFB6AFC8),
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center
-                )
-
-                errorText?.let { err ->
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = err,
-                        color = Color(0xFFFF85AD),
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center
-                    )
                 }
             }
         },

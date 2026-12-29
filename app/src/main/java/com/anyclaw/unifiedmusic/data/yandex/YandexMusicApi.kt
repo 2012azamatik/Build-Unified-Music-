@@ -83,15 +83,8 @@ class YandexMusicApi(token: String) {
         val account = result?.optJSONObject("account")
         val uid = account?.optLong("uid", 0L) ?: 0L
         if (uid <= 0L) {
-            val details = buildString {
-                append("HTTP 200, uid отсутствует в result.account")
-                append("; Authorization=OAuth <hidden>, token.length=${token.length}")
-                root.optString("error").takeIf { it.isNotBlank() && it != "null" }?.let { append("; error=$it") }
-                root.optString("message").takeIf { it.isNotBlank() && it != "null" }?.let { append("; message=$it") }
-                append("; ответ: ${response.take(250)}")
-            }
-            android.util.Log.w("YandexMusicApi", "Profile uid missing: token.length=${token.length}, response=${response.take(250)}")
-            throw IllegalStateException("$PROFILE_ERROR\n$details")
+            android.util.Log.w("YandexMusicApi", "Profile uid missing or 0: token.length=${token.length}, response=${response.take(250)}")
+            throw IllegalStateException("Сессия Яндекс Музыки устарела или недействительна. Войдите в аккаунт заново")
         }
         val login = account?.optString("login")?.takeIf { it.isNotBlank() && it != "null" }
         val hasPlus = result?.optJSONObject("plus")?.optBoolean("hasPlus", false) ?: false
