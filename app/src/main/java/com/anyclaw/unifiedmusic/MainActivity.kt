@@ -666,7 +666,7 @@ private fun UnifiedMusicApp() {
             try {
                 val resolved = streamResolver.resolve(track.title, track.artist, track.durationMs)
                 val coverBytes = yandexApi?.downloadCoverBytes(track.coverUrl)
-                TrackDownloader.downloadTrack(context, track, resolved.url, coverBytes)
+                TrackDownloader.downloadTrack(context, track, resolved.url, coverBytes, resolved.mimeType)
                 downloadedTracks = TrackDownloader.getDownloadedTracks(context)
                 Toast.makeText(context, "Скачано: ${track.title}", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
@@ -1752,7 +1752,7 @@ private fun UnifiedMusicApp() {
                             TextButton(onClick = { coroutineScope.launch {
                                 val miss = activeMix.tracks.filter { !TrackDownloader.isDownloaded(context, it.id) }
                                 Toast.makeText(context, "Скачивание: ${miss.size}", Toast.LENGTH_SHORT).show()
-                                for (tr in miss) { runCatching { downloadingTrackId = tr.id; val r = streamResolver.resolve(tr.title, tr.artist, tr.durationMs); TrackDownloader.downloadTrack(context, tr, r.url, yandexApi?.downloadCoverBytes(tr.coverUrl)); downloadedTracks = TrackDownloader.getDownloadedTracks(context) } }
+                                for (tr in miss) { runCatching { downloadingTrackId = tr.id; val r = streamResolver.resolve(tr.title, tr.artist, tr.durationMs); TrackDownloader.downloadTrack(context, tr, r.url, yandexApi?.downloadCoverBytes(tr.coverUrl), r.mimeType); downloadedTracks = TrackDownloader.getDownloadedTracks(context) } }
                                 downloadingTrackId = null; Toast.makeText(context, "Готово!", Toast.LENGTH_SHORT).show()
                             } }) { Text("⬇ Скачать всё", color = Accent, fontSize = 12.sp) }
                             TextButton(onClick = { activeMix.tracks.firstOrNull()?.let { playYandexList(activeMix.tracks, it) } }) { Text("▶ Играть", color = Accent) }

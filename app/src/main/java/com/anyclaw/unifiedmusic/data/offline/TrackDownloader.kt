@@ -59,10 +59,21 @@ object TrackDownloader {
         context: Context,
         track: YandexTrack,
         streamUrl: String,
-        coverBytes: ByteArray?
+        coverBytes: ByteArray?,
+        mimeType: String? = null
     ): DownloadedTrack = withContext(Dispatchers.IO) {
         val base = safeName(track)
-        val audioFile = File(musicDir(context), "$base.m4a")
+        val extension = mimeType?.let {
+            when {
+                it.contains("webm", ignoreCase = true) -> "webm"
+                it.contains("opus", ignoreCase = true) -> "opus"
+                it.contains("mp4a", ignoreCase = true) ||
+                it.contains("m4a", ignoreCase = true) ||
+                it.contains("audio/mp4", ignoreCase = true) -> "m4a"
+                else -> "m4a"
+            }
+        } ?: "m4a"
+        val audioFile = File(musicDir(context), "$base.$extension")
 
         val req = Request.Builder()
             .url(streamUrl)
