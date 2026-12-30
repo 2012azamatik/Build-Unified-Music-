@@ -242,11 +242,14 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                                             settings.loadWithOverviewMode = true
                                             settings.useWideViewPort = true
                                             settings.javaScriptCanOpenWindowsAutomatically = true
+                                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                            settings.mediaPlaybackRequiresUserGesture = false
                                             settings.userAgentString = SPOTIFY_MOBILE_UA
                                             val cm = CookieManager.getInstance()
                                             cm.setAcceptCookie(true)
                                             cm.setAcceptThirdPartyCookies(this, true)
 
+                                            var blankReloads = 0
                                             webViewClient = object : WebViewClient() {
                                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                                     isLoading = true
@@ -254,6 +257,18 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
 
                                                 override fun onPageFinished(view: WebView?, url: String?) {
                                                     isLoading = false
+                                                    runCatching { CookieManager.getInstance().flush() }
+                                                    val u = url ?: ""
+                                                    if (u.isBlank() || u == "about:blank") {
+                                                        if (blankReloads < 2) {
+                                                            blankReloads++
+                                                            view?.reload()
+                                                        } else {
+                                                            errorText = "Не удалось загрузить страницу Spotify. Нажмите «Обновить», включите «Режим ПК» или используйте вкладку «sp_dc»."
+                                                        }
+                                                    } else {
+                                                        blankReloads = 0
+                                                    }
                                                     findSpotifyDcCookie()?.let { finishWithSpDc(it) }
                                                 }
 
@@ -265,7 +280,9 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                                                 }
                                             }
                                             webViewRef = this
-                                            loadUrl(SPOTIFY_LOGIN_URL)
+                                            // Загружаем страницу только после присоединения к окну диалога,
+                                            // иначе WebView может остаться серым/пустым.
+                                            post { loadUrl(SPOTIFY_LOGIN_URL) }
                                         }
                                     }
                                 )
