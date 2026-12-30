@@ -348,7 +348,7 @@ class PlaybackService : MediaSessionService() {
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private object PlaybackCacheHolder {
+internal object PlaybackCacheHolder {
     @Volatile
     private var cache: SimpleCache? = null
 

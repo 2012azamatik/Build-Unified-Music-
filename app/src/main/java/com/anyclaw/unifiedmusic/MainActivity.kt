@@ -603,8 +603,7 @@ private fun UnifiedMusicApp() {
                 resolvingTrackId = null
             }
         }
-    }
-        val api = yandexApi
+    fun playYandexTrack(track: YandexTrack) {
         val player = controller ?: run {
             Toast.makeText(context, "Проигрыватель ещё подключается", Toast.LENGTH_SHORT).show()
             return
