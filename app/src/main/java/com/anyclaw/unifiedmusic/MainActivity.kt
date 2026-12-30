@@ -547,7 +547,63 @@ private fun UnifiedMusicApp() {
         }
     }
 
-    fun playYandexTrack(track: YandexTrack) {
+    fun playYandexTracks(tracks: List<YandexTrack>, startIndex: Int = 0) {
+        val player = controller ?: run {
+            Toast.makeText(context, "Проигрыватель ещё подключается", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (tracks.isEmpty()) return
+        if (resolvingTrackId != null) return
+
+        coroutineScope.launch {
+            resolvingTrackId = tracks[startIndex].id
+            try {
+                val mediaItems = mutableListOf<MediaItem>()
+                for (track in tracks) {
+                    val localFile = TrackDownloader.findAudioFile(context, track.id)
+                    val streamUrl = if (localFile != null) {
+                        Uri.fromFile(localFile).toString()
+                    } else {
+                        val resolved = runCatching {
+                            streamResolver.resolve(
+                                title = track.title,
+                                artist = track.artist,
+                                expectedDurationMs = track.durationMs
+                            )
+                        }.getOrNull()
+                        resolved?.url ?: ""
+                    }
+                    if (streamUrl.isBlank()) continue
+
+                    val metadataBuilder = MediaMetadata.Builder()
+                        .setTitle(track.title)
+                        .setArtist(track.artist)
+                    track.coverUrl?.takeIf { it.isNotBlank() }?.let { coverUrl ->
+                        metadataBuilder.setArtworkUri(Uri.parse(coverUrl))
+                    }
+                    val mediaId = "yandex:${track.id}"
+                    val item = MediaItem.Builder()
+                        .setUri(Uri.parse(streamUrl))
+                        .setMediaId(mediaId)
+                        .setMediaMetadata(metadataBuilder.build())
+                        .build()
+                    mediaItems.add(item)
+                }
+
+                if (mediaItems.isNotEmpty()) {
+                    player.setMediaItems(mediaItems)
+                    val targetIndex = startIndex.coerceIn(0, mediaItems.size - 1)
+                    player.seekToDefaultPosition(targetIndex)
+                    player.prepare()
+                    player.play()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, e.message ?: "Не удалось запустить микс", Toast.LENGTH_LONG).show()
+            } finally {
+                resolvingTrackId = null
+            }
+        }
+    }
         val api = yandexApi
         val player = controller ?: run {
             Toast.makeText(context, "Проигрыватель ещё подключается", Toast.LENGTH_SHORT).show()
@@ -1668,7 +1724,7 @@ private fun UnifiedMusicApp() {
                                 for (tr in miss) { runCatching { downloadingTrackId = tr.id; val r = streamResolver.resolve(tr.title, tr.artist, tr.durationMs); TrackDownloader.downloadTrack(context, tr, r.url, yandexApi?.downloadCoverBytes(tr.coverUrl)); downloadedTracks = TrackDownloader.getDownloadedTracks(context) } }
                                 downloadingTrackId = null; Toast.makeText(context, "Готово!", Toast.LENGTH_SHORT).show()
                             } }) { Text("⬇ Скачать всё", color = Accent, fontSize = 12.sp) }
-                            TextButton(onClick = { activeMix.tracks.forEach { playYandexTrack(it) } }) { Text("▶ Играть", color = Accent) }
+                            TextButton(onClick = { playYandexTracks(activeMix.tracks) }) { Text("▶ Играть", color = Accent) }
                         }
                     }
                     YandexTrackList(
