@@ -39,16 +39,27 @@ object TrackDownloader {
     private fun metaDir(context: Context): File =
         File(context.filesDir, "offline_meta").apply { mkdirs() }
 
-    private fun safeName(track: YandexTrack): String =
-        "${track.artist}_${track.title}_${track.id}"
+    private fun safeName(track: YandexTrack): String {
+        val artistTitle = "${track.artist}_${track.title}"
             .replace(Regex("[^a-zA-Zа-яА-Я0-9._-]+"), "_")
             .take(80)
+        return "${artistTitle}_${track.id}"
+    }
+
+    private fun findMetaFile(context: Context, trackId: String): File? {
+        val files = metaDir(context).listFiles { f -> f.extension == "json" } ?: return null
+        for (file in files) {
+            val id = runCatching { JSONObject(file.readText()).optString("id") }.getOrNull()
+            if (id == trackId) return file
+        }
+        return metaDir(context).listFiles()?.firstOrNull { it.name.endsWith("_${trackId}.json") }
+    }
 
     fun isDownloaded(context: Context, trackId: String): Boolean =
-        metaDir(context).listFiles()?.any { it.name.endsWith("_${trackId}.json") } == true
+        findMetaFile(context, trackId) != null
 
     fun findAudioFile(context: Context, trackId: String): File? {
-        val metaFile = metaDir(context).listFiles()?.firstOrNull { it.name.endsWith("_${trackId}.json") } ?: return null
+        val metaFile = findMetaFile(context, trackId) ?: return null
         val path = runCatching { JSONObject(metaFile.readText()).optString("audioPath") }.getOrNull() ?: return null
         return File(path).takeIf { it.exists() && it.length() > 0 }
     }
@@ -128,6 +139,7 @@ object TrackDownloader {
     fun deleteTrack(context: Context, track: DownloadedTrack) {
         runCatching { File(track.audioPath).delete() }
         track.coverPath?.let { runCatching { File(it).delete() } }
+        findMetaFile(context, track.id)?.delete()
         metaDir(context).listFiles()?.filter { it.name.endsWith("_${track.id}.json") }?.forEach { it.delete() }
     }
 }
