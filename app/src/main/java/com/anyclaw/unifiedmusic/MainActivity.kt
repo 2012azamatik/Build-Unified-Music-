@@ -1440,7 +1440,7 @@ private fun UnifiedMusicApp() {
                     val stats = remember(tick) {
                         fun dirBytes(f: java.io.File?): Long = f?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
                         val lyr = dirBytes(java.io.File(context.filesDir, "lyrics_cache"))
-                        val exo = dirBytes(java.io.File(context.cacheDir, "media3")) + dirBytes(java.io.File(context.cacheDir, "exo_cache"))
+                        val exo = dirBytes(java.io.File(context.cacheDir, "media3")) + dirBytes(java.io.File(context.cacheDir, "exo_cache")) + dirBytes(java.io.File(context.cacheDir, "media3_audio_cache"))
                         val dl = TrackDownloader.getDownloadedTracks(context).sumOf { it.sizeBytes }
                         Triple(lyr, exo, dl)
                     }
@@ -1455,7 +1455,13 @@ private fun UnifiedMusicApp() {
                             Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { java.io.File(context.filesDir, "lyrics_cache").deleteRecursively(); tick++ }, modifier = Modifier.weight(1f)) { Text("Очистить тексты", fontSize = 12.sp) }
-                                OutlinedButton(onClick = { java.io.File(context.cacheDir, "media3").deleteRecursively(); java.io.File(context.cacheDir, "exo_cache").deleteRecursively(); tick++ }, modifier = Modifier.weight(1f)) { Text("Очистить кэш", fontSize = 12.sp) }
+                                OutlinedButton(onClick = { 
+                                    PlaybackCacheHolder.clearCache(context)
+                                    java.io.File(context.cacheDir, "media3").deleteRecursively()
+                                    java.io.File(context.cacheDir, "exo_cache").deleteRecursively()
+                                    java.io.File(context.cacheDir, "media3_audio_cache").deleteRecursively()
+                                    tick++ 
+                                }, modifier = Modifier.weight(1f)) { Text("Очистить кэш", fontSize = 12.sp) }
                             }
                         }
                     }

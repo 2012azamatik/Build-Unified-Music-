@@ -361,4 +361,18 @@ private object PlaybackCacheHolder {
             }
         }
     }
+
+    fun clearCache(context: Context) {
+        runCatching {
+            val c = cache
+            if (c != null) {
+                for (key in c.keys.toList()) {
+                    c.removeResource(key)
+                }
+            }
+        }
+        runCatching {
+            File(context.applicationContext.cacheDir, "media3_audio_cache").deleteRecursively()
+        }
+    }
 }
