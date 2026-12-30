@@ -1247,13 +1247,7 @@ private fun UnifiedMusicApp() {
                     "yt" -> ytExploreTracks.size
                     else -> 0
                 }
-                Text(
-                    text = "[tab=$homeSource | count=$homeDebugCount]",
-                    color = TextSecondary,
-                    fontSize = 10.sp,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-                Spacer(Modifier.height(4.dp))
+
                 if (homeSource == "home") {
                     fun openMix(id: String?) {
                         unifiedMixes = mixStore.getAll()
