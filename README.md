@@ -17,13 +17,14 @@
 ## 🇷🇺 Русский
 
 ### ✨ Возможности
-* **Три каталога в одном приложении:** Яндекс Музыка (WebView OAuth или токен, «Моя волна», чарты, лайки, плейлисты и поиск), YouTube Music и Spotify.
+* **Три каталога в одном приложении:** Яндекс Музыка (вход по коду устройства, WebView OAuth или токен, «Моя волна», чарты, лайки, плейлисты и поиск), YouTube Music и Spotify.
 * **Нормальное воспроизведение списков:** запуск трека из плейлиста, чарта, поиска или микса сразу строит очередь из всего списка. Потоки подбираются фоново по мере воспроизведения, без долгого ожидания перед стартом.
 * **Умная очередь:** полноценное окно очереди с поиском, перемещением треков вверх/вниз, удалением, перемешиванием порядка, удалением дублей и сохранением текущей очереди в «Мои миксы».
 * **Постоянное «Избранное»:** сердечко в плеере, мини-плеере и списках сохраняет сам трек с метаданными, а не только позицию в очереди. Избранное не пропадает после очистки очереди; временные ссылки перепроверяются автоматически. Прежнее «Любимое» переносится автоматически.
-* **Полноценный экран «Сейчас играет»:** загрузка обложек по URL, повтор трека/очереди, перемешивание, скорость воспроизведения, громкость приложения, шаринг, тексты песен LrcLib и системный эквалайзер.
+* **Полноценный экран «Сейчас играет»:** загрузка обложек по URL, повтор трека/очереди, перемешивание, скорость воспроизведения, громкость приложения, шаринг и системный эквалайзер.
+* **Полноценный экран текста песни:** крупная кнопка «Текст песни» на всю ширину внизу плеера открывает отдельный тёмный экран. Для синхронных текстов LrcLib работают подсветка текущей строки, автопрокрутка (с переключателем «Авто/Вручную»), перемотка по нажатию на строку и кнопки управления воспроизведением; без таймкодов доступен обычный текст с ручной прокруткой.
 * **Фоновый таймер сна:** работает в `PlaybackService`, поэтому можно закрыть экран плеера или заблокировать телефон. Есть режим «До конца текущего трека».
-* **Устойчивость к сбоям потоков:** автопропуск нерабочих потоков с защитой от бесконечного цикла (настраивается в `PlayerSettings`).
+* **Устойчивость к сбоям потоков:** автопропуск нерабочих потоков с защитой от бесконечного цикла.
 * **Восстановление сессии:** сохраняются очередь, позиция, режим повтора и перемешивания, но после перезапуска приложение не начинает играть само без вашей команды.
 * **Мини-плеер и офлайн:** мини-плеер с избранным, паузой и переключением, 400 МБ потоковый кэш (`SimpleCache`), скачивание треков, экспорт/импорт миксов в JSON.
 
@@ -50,11 +51,11 @@
 ## 🇬🇧 English
 
 ### ✨ Features
-* Three catalogs in one app: Yandex Music, YouTube Music and Spotify.
+* Three catalogs in one app: Yandex Music (device-code sign-in, WebView OAuth, or token), YouTube Music and Spotify.
 * Full-list playback queues from playlists, charts, search, mixes and My Wave; background stream resolution without blocking the UI.
 * Queue manager with search, move up/down, remove, shuffle order, deduplicate, and save queue as a mix.
 * Persistent full-metadata favorites backed by non-expiring `unresolved://` tokens (legacy favorites migrated automatically).
-* Redesigned Now Playing screen with remote cover loading, playback speed, repeat/shuffle, share, lyrics, EQ, and background sleep timer (including "after current track").
+* Redesigned Now Playing screen with remote cover loading, playback speed, repeat/shuffle, share, EQ, background sleep timer, and a dedicated full-width bottom Lyrics button opening a full-screen synced lyrics view (auto-scroll, tap-to-seek, and transport controls).
 * Stream error auto-skip with loop protection, session queue/repeat/shuffle restoration without unwanted autoplay, 400 MB stream cache, offline downloads, and JSON mix import/export.
 
 ### 🚀 Download & Build
