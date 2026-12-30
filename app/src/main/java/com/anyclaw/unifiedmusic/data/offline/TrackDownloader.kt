@@ -30,10 +30,12 @@ object TrackDownloader {
         .build()
 
     private fun musicDir(context: Context): File {
-        val publicMusic = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
-        val target = File(publicMusic, "UnifiedMusic")
-        return if (target.exists() || target.mkdirs()) target
-        else File(context.filesDir, "UnifiedMusic").apply { mkdirs() }
+        // Scoped storage (Android 10+): прямая запись в публичный каталог Music
+        // через File API запрещена. Используем app-specific external dir, который
+        // не требует разрешений и корректно очищается при удалении приложения.
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
+            ?: context.filesDir
+        return File(base, "UnifiedMusic").apply { mkdirs() }
     }
 
     private fun metaDir(context: Context): File =

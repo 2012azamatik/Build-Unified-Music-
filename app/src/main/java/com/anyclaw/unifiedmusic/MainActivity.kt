@@ -1019,7 +1019,15 @@ private fun UnifiedMusicApp() {
     if (lyricsTrackDialog != null) {
         val lt = lyricsTrackDialog!!
         var lText by remember(lt.id) { mutableStateOf<String?>(null) }
-        LaunchedEffect(lt.id) { lText = LyricsRepository.fetchLyrics(lt.title, lt.artist, context) }
+        LaunchedEffect(lt.id) {
+            try {
+                lText = LyricsRepository.fetchLyrics(lt.title, lt.artist, context)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lText = "Не удалось загрузить текст: ${e.message ?: "неизвестная ошибка"}"
+            }
+        }
         AlertDialog(
             onDismissRequest = { lyricsTrackDialog = null },
             title = { Text("${lt.title} — ${lt.artist}", maxLines = 2) },

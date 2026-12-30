@@ -188,12 +188,15 @@ class YouTubeStreamResolver(
         )
     }
 
-    suspend fun resolveByVideoId(videoId: String): ResolvedAudioStream = withContext(Dispatchers.IO) {
+    suspend fun resolveByVideoId(videoId: String, forceRefresh: Boolean = false): ResolvedAudioStream = withContext(Dispatchers.IO) {
         ensureNewPipeInitialized(httpClient)
 
         val cleanId = videoId.trim()
         if (cleanId.isEmpty() || !YOUTUBE_ID_REGEX.matches(cleanId)) {
             throw IllegalArgumentException("Некорректный videoId")
+        }
+        if (forceRefresh) {
+            streamCache.remove(cleanId)
         }
         getCachedStream(cleanId)?.let { return@withContext it }
 
