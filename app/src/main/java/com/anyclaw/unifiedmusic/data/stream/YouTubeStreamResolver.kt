@@ -364,7 +364,7 @@ class YouTubeStreamResolver(
     }
 
     private fun selectBestNewPipeAudioStream(streams: List<AudioStream>): AudioFormatChoice? {
-        var best: AudioFormatChoice? = null
+        val candidates = mutableListOf<AudioFormatChoice>()
         for (stream in streams) {
             val streamUrl = stream.content.takeIf { it.isNotBlank() } ?: continue
             if (!stream.isUrl) continue
@@ -394,16 +394,15 @@ class YouTubeStreamResolver(
                 else -> score += 300
             }
 
-            if (best == null || score > best.score) {
-                best = AudioFormatChoice(
-                    url = streamUrl,
-                    mimeType = mimeType,
-                    bitrateKbps = bitrateKbps,
-                    score = score
-                )
-            }
+            candidates += AudioFormatChoice(
+                url = streamUrl,
+                mimeType = mimeType,
+                bitrateKbps = bitrateKbps,
+                score = score
+            )
         }
-        return best
+        val best = candidates.maxByOrNull { it.score } ?: return null
+        return candidates.firstOrNull { it.mimeType.lowercase(Locale.ROOT) == best.mimeType.lowercase(Locale.ROOT) } ?: best
     }
 
     private fun getInvidiousInstances(): List<String> {
@@ -679,7 +678,8 @@ class YouTubeStreamResolver(
                 score = bitrateKbps
             )
         }
-        return candidates.maxByOrNull { it.score }
+        val best = candidates.maxByOrNull { it.score } ?: return null
+        return candidates.firstOrNull { it.mimeType.lowercase(Locale.ROOT) == best.mimeType.lowercase(Locale.ROOT) } ?: best
     }
 
     private fun scoreCandidate(

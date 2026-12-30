@@ -33,6 +33,9 @@ class PlaybackService : MediaSessionService() {
 
     private var session: MediaSession? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val streamResolver by lazy {
+        com.anyclaw.unifiedmusic.data.stream.YouTubeStreamResolver(context = this@PlaybackService)
+    }
 
     private val saveRunnable = object : Runnable {
         override fun run() {
@@ -76,12 +79,11 @@ class PlaybackService : MediaSessionService() {
                 var resolvedUrl: String? = null
                 val exception = runCatching {
                     kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
-                        val resolver = com.anyclaw.unifiedmusic.data.stream.YouTubeStreamResolver(context = this@PlaybackService)
                         val stream = if (identifier.startsWith("ytmusic:")) {
                             val videoId = identifier.removePrefix("ytmusic:")
-                            resolver.resolveByVideoId(videoId)
+                            streamResolver.resolveByVideoId(videoId)
                         } else {
-                            resolver.resolve(title = title.ifBlank { identifier }, artist = artist, expectedDurationMs = durationMs)
+                            streamResolver.resolve(title = title.ifBlank { identifier }, artist = artist, expectedDurationMs = durationMs)
                         }
                         resolvedUrl = stream.url
                     }
