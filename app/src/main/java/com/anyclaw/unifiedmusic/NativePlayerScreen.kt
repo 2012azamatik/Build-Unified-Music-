@@ -71,6 +71,7 @@ fun NativePlayerScreen(controller: MediaController?, onBack: () -> Unit) {
     var volume by remember { mutableFloatStateOf(1f) }
 
     var showQueueDialog by remember { mutableStateOf(false) }
+    var showLyricsScreen by remember { mutableStateOf(false) }
     var queueFilter by remember { mutableStateOf("") }
     var likedTick by remember { mutableIntStateOf(0) }
 
@@ -159,7 +160,6 @@ fun NativePlayerScreen(controller: MediaController?, onBack: () -> Unit) {
             .padding(horizontal = 22.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Верхняя панель — больше ничего не перекрывает
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -179,7 +179,6 @@ fun NativePlayerScreen(controller: MediaController?, onBack: () -> Unit) {
 
         Spacer(Modifier.height(8.dp))
 
-        // Обложка
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -203,7 +202,6 @@ fun NativePlayerScreen(controller: MediaController?, onBack: () -> Unit) {
 
         Spacer(Modifier.height(20.dp))
 
-        // Название + избранное + поделиться
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -235,7 +233,6 @@ fun NativePlayerScreen(controller: MediaController?, onBack: () -> Unit) {
             }
         }
 
-        // Прогресс
         Slider(
             value = if (dragging) dragValue else progress,
             onValueChange = { dragging = true; dragValue = it },
@@ -255,7 +252,6 @@ fun NativePlayerScreen(controller: MediaController?, onBack: () -> Unit) {
             Text(if (duration > 0L) formatTime(duration) else "--:--", color = PlayerSecondary, fontSize = 12.sp)
         }
 
-        // Основные кнопки
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -332,7 +328,6 @@ fun NativePlayerScreen(controller: MediaController?, onBack: () -> Unit) {
             }
         }
 
-        // Текст / эквалайзер / таймер + скорость
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
@@ -362,7 +357,6 @@ fun NativePlayerScreen(controller: MediaController?, onBack: () -> Unit) {
 
         Spacer(Modifier.height(10.dp))
 
-        // Громкость приложения
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.VolumeDown, contentDescription = null, tint = PlayerSecondary, modifier = Modifier.size(20.dp))
             Slider(
@@ -383,7 +377,23 @@ fun NativePlayerScreen(controller: MediaController?, onBack: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text("Очередь (${queue.size})", color = PlayerAccent, fontWeight = FontWeight.SemiBold)
         }
+        Spacer(Modifier.height(4.dp))
+        Button(
+            onClick = { showLyricsScreen = true },
+            enabled = currentItem != null,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = PlayerAccent, contentColor = Color(0xFF1E1230))
+        ) {
+            Icon(Icons.Default.Lyrics, contentDescription = null, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Текст песни", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        }
         Spacer(Modifier.height(14.dp))
+    }
+
+    if (showLyricsScreen) {
+        LyricsScreen(player = controller, onClose = { showLyricsScreen = false })
     }
 
     if (showQueueDialog) {

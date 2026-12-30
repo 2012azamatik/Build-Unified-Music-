@@ -1,146 +1,320 @@
 package com.anyclaw.unifiedmusic
 
+import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.anyclaw.unifiedmusic.data.spotify.SpotifyApi
 import com.anyclaw.unifiedmusic.data.spotify.SpotifyTokenStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-private const val TAG = "SpotifyLogin"
+private const val SPOTIFY_MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+private const val SPOTIFY_DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+private const val SPOTIFY_LOGIN_URL = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpotifyLoginDialog(onDismiss: () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val store = remember { SpotifyTokenStore(context) }
     val scope = rememberCoroutineScope()
-    var loggedIn by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(true) }
+
+    var mode by remember { mutableStateOf("menu") }
+    var isLoading by remember { mutableStateOf(false) }
+    var desktopMode by remember { mutableStateOf(false) }
+    var isChecking by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var cookieInput by remember { mutableStateOf("") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    val attemptFinished = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+
+    fun finishWithSpDc(rawCookie: String) {
+        val value = extractSpDcValue(rawCookie)
+        if (value.isBlank()) {
+            errorText = "Не нашёл значение sp_dc. Вставьте значение cookie или строку вида sp_dc=..."
+            return
+        }
+        if (isChecking || attemptFinished.get()) return
+        isChecking = true
+        errorText = null
+        statusText = "Проверяем подключение к Spotify…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    store.putSpDc(value)
+                    store.putAccessToken(null, 0L, false)
+                    SpotifyApi(store).getValidAccessToken()
+                    if (store.getSpDc().isNullOrBlank() || store.isGuest()) {
+                        throw IllegalStateException("Spotify отклонил cookie sp_dc (401 или истёк срок). Войдите заново и попробуйте снова")
+                    }
+                    true
+                }
+            }
+            isChecking = false
+            result.onSuccess {
+                attemptFinished.set(true)
+                statusText = "Подключено!"
+                CookieManager.getInstance().removeAllCookies(null)
+                Toast.makeText(context, "Spotify успешно подключён!", Toast.LENGTH_LONG).show()
+                onDismiss()
+            }.onFailure { err ->
+                store.putSpDc(null)
+                store.putAccessToken(null, 0L, true)
+                statusText = ""
+                errorText = err.message ?: "Ошибка проверки cookie Spotify"
+            }
+        }
+    }
+
+    fun checkCookiesNow() {
+        val cookie = findSpotifyDcCookie()
+        if (!cookie.isNullOrBlank()) finishWithSpDc(cookie)
+        else if (!isChecking) {
+            statusText = ""
+            errorText = "Cookie sp_dc пока нет. Войдите в аккаунт на странице Spotify или вставьте sp_dc во вкладке «sp_dc»."
+        }
+    }
+
+    LaunchedEffect(isLoading) {
+        if (isLoading) {
+            delay(12_000L)
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(mode) {
+        if (mode == "web") {
+            while (true) {
+                val cookie = findSpotifyDcCookie()
+                if (!cookie.isNullOrBlank() && !attemptFinished.get()) finishWithSpDc(cookie)
+                delay(2500L)
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize()
-            ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF121417)) {
+            Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 TopAppBar(
-                    title = { Text("Вход в Spotify") },
+                    title = { Text("Spotify", fontWeight = FontWeight.Bold) },
                     navigationIcon = {
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.Default.Close, contentDescription = "Закрыть")
+                        IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Закрыть") }
+                    },
+                    actions = {
+                        if (mode != "menu") {
+                            TextButton(onClick = { mode = "menu"; errorText = null; statusText = "" }) {
+                                Text("Режимы", color = Color(0xFF1ED760))
+                            }
                         }
-                    }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF1B1E22), titleContentColor = Color.White, navigationIconContentColor = Color.White)
                 )
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                if (mode == "web" && isLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Color(0xFF1ED760), trackColor = Color(0x221ED760))
+                }
 
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                                        super.onPageStarted(view, url, favicon)
-                                        isLoading = true
-                                    }
+                if (mode != "web") {
+                    (errorText ?: statusText.takeIf { it.isNotBlank() })?.let { msg ->
+                        Text(
+                            msg,
+                            color = if (errorText != null) Color(0xFFFF8A9B) else Color(0xFF1ED760),
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+                        )
+                    }
+                }
 
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        super.onPageFinished(view, url)
-                                        isLoading = false
-                                        checkSpDc(ctx, store) {
-                                            if (!loggedIn) {
-                                                loggedIn = true
-                                                scope.launch {
-                                                    runCatching {
-                                                        SpotifyApi(store).getValidAccessToken()
-                                                    }.onSuccess {
-                                                        Toast.makeText(ctx, "Spotify успешно подключён!", Toast.LENGTH_LONG).show()
-                                                        CookieManager.getInstance().removeAllCookies(null)
-                                                        onDismiss()
-                                                    }.onFailure {
-                                                        Toast.makeText(ctx, "Ошибка входа: ${it.message}", Toast.LENGTH_SHORT).show()
-                                                        loggedIn = false
+                when (mode) {
+                    "menu" -> {
+                        Column(
+                            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Spacer(Modifier.height(18.dp))
+                            Surface(modifier = Modifier.size(88.dp), shape = CircleShape, color = Color(0xFF1ED760)) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.Black, modifier = Modifier.size(48.dp))
+                                }
+                            }
+                            Spacer(Modifier.height(18.dp))
+                            Text("Подключите Spotify", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Раньше окно могло показывать пустой серый экран. Теперь есть несколько способов — выберите подходящий:",
+                                color = Color(0xFFB6BDC8),
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(26.dp))
+                            Button(
+                                onClick = { mode = "web"; errorText = null; statusText = "" },
+                                modifier = Modifier.fillMaxWidth().height(52.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1ED760), contentColor = Color.Black)
+                            ) { Text("Открыть окно входа Spotify", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { mode = "cookie"; errorText = null },
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                shape = RoundedCornerShape(16.dp)
+                            ) { Text("Вставить cookie sp_dc", color = Color(0xFF1ED760), fontSize = 15.sp) }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/"))) }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                shape = RoundedCornerShape(16.dp)
+                            ) { Text("Открыть Spotify в браузере", color = Color.White, fontSize = 15.sp) }
+                            Spacer(Modifier.height(16.dp))
+                            Text("Совет: если окно входа опять покажется пустым — нажмите «Обновить» или «Режим ПК», а лучше используйте вход через sp_dc.", color = Color(0xFF8E97A3), fontSize = 12.sp, textAlign = TextAlign.Center)
+                        }
+                    }
+
+                    "web" -> {
+                        Column(Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                TextButton(onClick = { webViewRef?.loadUrl(SPOTIFY_LOGIN_URL) }) {
+                                    Text("Обновить", color = Color(0xFF1ED760), fontSize = 13.sp)
+                                }
+                                TextButton(onClick = {
+                                    desktopMode = !desktopMode
+                                    webViewRef?.settings?.userAgentString = if (desktopMode) SPOTIFY_DESKTOP_UA else SPOTIFY_MOBILE_UA
+                                    webViewRef?.reload()
+                                }) { Text(if (desktopMode) "Режим ПК" else "Режим телефона", color = Color(0xFF1ED760), fontSize = 13.sp) }
+                                TextButton(onClick = { checkCookiesNow() }, enabled = !isChecking) {
+                                    Text(if (isChecking) "Проверяем…" else "Я вошёл", color = Color(0xFF1ED760), fontSize = 13.sp)
+                                }
+                                TextButton(onClick = { mode = "cookie"; errorText = null }) {
+                                    Text("sp_dc", color = Color(0xFFCFC6DF), fontSize = 13.sp)
+                                }
+                            }
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                AndroidView(
+                                    modifier = Modifier.fillMaxSize(),
+                                    factory = { ctx ->
+                                        WebView(ctx).apply {
+                                            setBackgroundColor(android.graphics.Color.WHITE)
+                                            settings.javaScriptEnabled = true
+                                            settings.domStorageEnabled = true
+                                            settings.databaseEnabled = true
+                                            settings.loadWithOverviewMode = true
+                                            settings.useWideViewPort = true
+                                            settings.javaScriptCanOpenWindowsAutomatically = true
+                                            settings.userAgentString = SPOTIFY_MOBILE_UA
+                                            val cm = CookieManager.getInstance()
+                                            cm.setAcceptCookie(true)
+                                            cm.setAcceptThirdPartyCookies(this, true)
+
+                                            webViewClient = object : WebViewClient() {
+                                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                                    isLoading = true
+                                                }
+
+                                                override fun onPageFinished(view: WebView?, url: String?) {
+                                                    isLoading = false
+                                                    findSpotifyDcCookie()?.let { finishWithSpDc(it) }
+                                                }
+
+                                                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                                    if (request?.isForMainFrame == true) {
+                                                        isLoading = false
+                                                        Log.e("SpotifyLogin", "WebView error: ${error?.description}")
                                                     }
                                                 }
                                             }
+                                            webViewRef = this
+                                            loadUrl(SPOTIFY_LOGIN_URL)
                                         }
                                     }
-
-                                    override fun onReceivedError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        error: WebResourceError?
-                                    ) {
-                                        super.onReceivedError(view, request, error)
-                                        if (request?.isForMainFrame == true) {
-                                            isLoading = false
-                                        }
-                                        Log.e(TAG, "onReceivedError: ${error?.errorCode} ${error?.description} for url: ${request?.url?.path ?: "unknown"}")
-                                    }
-
-                                    override fun onReceivedHttpError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        errorResponse: WebResourceResponse?
-                                    ) {
-                                        super.onReceivedHttpError(view, request, errorResponse)
-                                        Log.e(TAG, "onReceivedHttpError: status=${errorResponse?.statusCode} for url: ${request?.url?.path ?: "unknown"}")
-                                    }
-                                }
-
-                                webChromeClient = object : android.webkit.WebChromeClient() {
-                                    override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
-                                        consoleMessage?.let {
-                                            Log.d(TAG, "Console: ${it.message()} -- Line: ${it.lineNumber()} -- Source: ${it.sourceId()}")
-                                        }
-                                        return super.onConsoleMessage(consoleMessage)
-                                    }
-                                }
-
-                                loadUrl("https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")
+                                )
+                            }
+                            if (isChecking || statusText.isNotBlank() || errorText != null) {
+                                Text(
+                                    text = errorText ?: if (isChecking) "Проверяем сессию Spotify…" else statusText,
+                                    color = if (errorText != null) Color(0xFFFF8A9B) else Color(0xFF1ED760),
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
                             }
                         }
-                    )
+                    }
 
-                    if (isLoading) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.7f)),
-                            contentAlignment = Alignment.Center
+                    "cookie" -> {
+                        Column(
+                            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            CircularProgressIndicator()
+                            Text("Вход по cookie sp_dc — работает даже когда окно Spotify глючит", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text(
+                                "sp_dc — сессионная кука Spotify. Как скопировать с компьютера или браузера:\n" +
+                                    "1. Войдите в аккаунт на open.spotify.com.\n" +
+                                    "2. Откройте инструменты разработчика (F12) → Application → Cookies → spotify.com.\n" +
+                                    "3. Найдите имя sp_dc и скопируйте только его Value (или всю строку Cookie целиком).\n\n" +
+                                    "Кука сохраняется в зашифрованном хранилище приложения.",
+                                color = Color(0xFFB6BDC8),
+                                fontSize = 13.sp
+                            )
+                            OutlinedTextField(
+                                value = cookieInput,
+                                onValueChange = { cookieInput = it; errorText = null },
+                                label = { Text("Значение sp_dc или строка cookies") },
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color(0xFF1ED760), focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+                            )
+                            Button(
+                                onClick = { finishWithSpDc(cookieInput) },
+                                enabled = !isChecking && cookieInput.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1ED760), contentColor = Color.Black)
+                            ) {
+                                if (isChecking) CircularProgressIndicator(color = Color.Black, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else Text("Проверить и войти", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -149,19 +323,26 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
     }
 }
 
-private fun checkSpDc(context: android.content.Context, store: SpotifyTokenStore, onFound: () -> Unit) {
-    val cookieManager = CookieManager.getInstance()
-    val cookiesStr = cookieManager.getCookie("https://open.spotify.com") ?: cookieManager.getCookie(".spotify.com") ?: return
-    val cookies = cookiesStr.split(";")
-    for (cookie in cookies) {
-        val parts = cookie.trim().split("=")
-        if (parts.size == 2 && parts[0].trim() == "sp_dc") {
-            val spDcValue = parts[1].trim()
-            if (spDcValue.isNotBlank()) {
-                store.putSpDc(spDcValue)
-                onFound()
-                break
+private fun extractSpDcValue(input: String): String {
+    val trimmed = input.trim()
+    val marker = "sp_dc="
+    val idx = trimmed.indexOf(marker, ignoreCase = true)
+    val raw = if (idx >= 0) trimmed.substring(idx + marker.length).takeWhile { it != ';' && !it.isWhitespace() } else trimmed
+    return raw.trim().trim('"', '\'')
+}
+
+private fun findSpotifyDcCookie(): String? {
+    val cm = CookieManager.getInstance()
+    val urls = listOf("https://open.spotify.com", "https://accounts.spotify.com", "https://www.spotify.com", "https://spotify.com")
+    for (url in urls) {
+        val header = runCatching { cm.getCookie(url) }.getOrNull() ?: continue
+        for (part in header.split(";")) {
+            val trimmed = part.trim()
+            if (trimmed.startsWith("sp_dc=", ignoreCase = true)) {
+                val value = trimmed.substringAfter("=", "").substringBefore(";").trim()
+                if (value.isNotBlank()) return value
             }
         }
     }
+    return null
 }

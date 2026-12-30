@@ -14,7 +14,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Equalizer
-import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -96,7 +95,6 @@ object LyricsRepository {
 @Composable
 fun PlayerExtrasOverlay(player: Player?) {
     val context = LocalContext.current
-    var showLyrics by remember { mutableStateOf(false) }
     var showEq by remember { mutableStateOf(false) }
     var showTimer by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
@@ -121,9 +119,6 @@ fun PlayerExtrasOverlay(player: Player?) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            IconButton(onClick = { showLyrics = true }, modifier = Modifier.size(38.dp)) {
-                Icon(Icons.Default.Lyrics, "Текст", tint = Color(0xFFC29AFF), modifier = Modifier.size(21.dp))
-            }
             IconButton(onClick = { showEq = true }, modifier = Modifier.size(38.dp)) {
                 Icon(Icons.Default.Equalizer, "Эквалайзер", tint = Color(0xFFC29AFF), modifier = Modifier.size(21.dp))
             }
@@ -153,30 +148,6 @@ fun PlayerExtrasOverlay(player: Player?) {
                 )
             }
         }
-    }
-
-    if (showLyrics) {
-        val meta = player?.currentMediaItem?.mediaMetadata
-        val title = meta?.title?.toString().orEmpty()
-        val artist = meta?.artist?.toString().orEmpty()
-        var text by remember(title, artist) { mutableStateOf<String?>(null) }
-        LaunchedEffect(title, artist) { text = LyricsRepository.fetchLyrics(title, artist, context) }
-        AlertDialog(
-            onDismissRequest = { showLyrics = false },
-            title = { Text(title.ifBlank { "Текст песни" }, maxLines = 2) },
-            text = {
-                if (text == null) {
-                    Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                } else {
-                    Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                        Text(text.orEmpty(), fontSize = 15.sp, lineHeight = 23.sp)
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showLyrics = false }) { Text("Закрыть") } }
-        )
     }
 
     if (showEq) {
