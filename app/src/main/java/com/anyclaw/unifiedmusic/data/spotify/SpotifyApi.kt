@@ -114,10 +114,13 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
         ensureTokenSync()
     }
 
-    private fun getApi(path: String, retry: Boolean = true): JSONObject {
+    private fun getApi(path: String, retry: Boolean = true): JSONObject =
+        getApiUrl(API + path, retry)
+
+    private fun getApiUrl(url: String, retry: Boolean = true): JSONObject {
         val token = ensureTokenSync()
         val req = Request.Builder()
-            .url(API + path)
+            .url(url)
             .header("Authorization", "Bearer $token")
             .header("User-Agent", USER_AGENT)
             .build()
@@ -129,7 +132,7 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
                     store.putSpDc(null)
                 }
                 store.putAccessToken(null, 0L, true)
-                return getApi(path, false)
+                return getApiUrl(url, false)
             }
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Spotify HTTP ${resp.code}")
@@ -150,27 +153,48 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
         tracks(getApi("/search?type=track&limit=15&q=" + Uri.encode(query.trim())).optJSONObject("tracks"))
     }
 
+    private suspend fun fetchAllPages(path: String, parse: (JSONObject) -> List<SpotifyTrack>): List<SpotifyTrack> {
+        val result = mutableListOf<SpotifyTrack>()
+        var url: String? = API + path
+        var guard = 0
+        while (url != null && guard++ < 50) {
+            val json = getApiUrl(url)
+            result += parse(json)
+            val next = json.optString("next").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            url = next
+        }
+        return result
+    }
+
     suspend fun fetchSavedTracks(): List<SpotifyTrack> = withContext(Dispatchers.IO) {
-        runCatching { tracks(getApi("/me/tracks?limit=50")) }
+        runCatching { fetchAllPages("/me/tracks?limit=50", ::tracks) }
             .getOrElse { searchTracks("top hits 2026") }
     }
 
     suspend fun fetchPlaylistTracks(playlistId: String): List<SpotifyTrack> = withContext(Dispatchers.IO) {
-        tracks(getApi("/playlists/$playlistId/tracks?limit=50"))
+        fetchAllPages("/playlists/$playlistId/tracks?limit=50", ::tracks)
     }
 
     suspend fun fetchUserPlaylists(): List<SpotifyPlaylist> = withContext(Dispatchers.IO) {
-        val items = getApi("/me/playlists?limit=50").optJSONArray("items")
-        (0 until (items?.length() ?: 0)).mapNotNull { i ->
-            val o = items?.optJSONObject(i) ?: return@mapNotNull null
-            val count = (o.optJSONObject("items") ?: o.optJSONObject("tracks"))?.optInt("total") ?: 0
-            SpotifyPlaylist(
-                o.optString("id"),
-                o.optString("name"),
-                count,
-                o.optJSONArray("images")?.optJSONObject(0)?.optString("url")
-            )
+        val result = mutableListOf<SpotifyPlaylist>()
+        var url: String? = API + "/me/playlists?limit=50"
+        var guard = 0
+        while (url != null && guard++ < 50) {
+            val json = getApiUrl(url)
+            val items = json.optJSONArray("items")
+            (0 until (items?.length() ?: 0)).forEach { i ->
+                val o = items?.optJSONObject(i) ?: return@forEach
+                val count = (o.optJSONObject("items") ?: o.optJSONObject("tracks"))?.optInt("total") ?: 0
+                result += SpotifyPlaylist(
+                    o.optString("id"),
+                    o.optString("name"),
+                    count,
+                    o.optJSONArray("images")?.optJSONObject(0)?.optString("url")
+                )
+            }
+            url = json.optString("next").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
         }
+        result
     }
 
     private fun parseTrack(obj: JSONObject?): SpotifyTrack? {
