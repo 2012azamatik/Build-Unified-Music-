@@ -547,6 +547,8 @@ private fun UnifiedMusicApp() {
         }
     }
 
+    var similarTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
+
     fun playYandexTrack(track: YandexTrack) {
         val api = yandexApi
         val player = controller ?: run {
@@ -556,6 +558,7 @@ private fun UnifiedMusicApp() {
         if (resolvingTrackId != null) return
 
         coroutineScope.launch {
+            similarTracks = emptyList()
             resolvingTrackId = track.id
             try {
                 val localFile = TrackDownloader.findAudioFile(context, track.id)
@@ -717,6 +720,7 @@ private fun UnifiedMusicApp() {
     fun playYandexList(tracks: List<YandexTrack>, clicked: YandexTrack) {
         val player = controller ?: return
         if (tracks.isEmpty()) return
+        similarTracks = emptyList()
         val offlinePaths = TrackDownloader.getDownloadedTracks(context).associate { it.id to it.audioPath }
         val items = tracks.map { buildQueueItem(it, offlinePaths[it.id]) }
         val startIndex = tracks.indexOfFirst { it.id == clicked.id }.coerceAtLeast(0).coerceIn(0, items.lastIndex)
@@ -824,11 +828,10 @@ private fun UnifiedMusicApp() {
     }
 
     var lyricsTrackDialog by remember { mutableStateOf<YandexTrack?>(null) }
-    var similarTracks by remember { mutableStateOf<List<YandexTrack>>(emptyList()) }
     val autoNext by rememberUpdatedState<(String) -> Unit> { mediaId ->
-        val id = mediaId.removePrefix("yandex:")
-        val list = listOf(similarTracks, yandexWaveTracks, yandexPlaylistTracks, yandexSearchTracks,
-            yandexLikedTracks, yandexChartTracks).firstOrNull { l -> l.any { it.id == id } }.orEmpty()
+            val id = mediaId.removePrefix("yandex:")
+            val list = listOf(yandexWaveTracks, yandexPlaylistTracks, yandexSearchTracks,
+                yandexLikedTracks, yandexChartTracks, similarTracks).firstOrNull { l -> l.any { it.id == id } }.orEmpty()
         val next = list.getOrNull(list.indexOfFirst { it.id == id } + 1)
         val api = yandexApi
         if (next != null) playYandexTrack(next)
