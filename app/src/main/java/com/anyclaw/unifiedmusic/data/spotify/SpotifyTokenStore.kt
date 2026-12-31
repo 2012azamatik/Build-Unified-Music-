@@ -19,15 +19,13 @@ class SpotifyTokenStore(context: Context) {
         }
     }
 
-    private fun encrypt(value: String): Pair<String, String>? {
-        return runCatching {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val encrypted = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
-            val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-            val data = Base64.encodeToString(encrypted, Base64.NO_WRAP)
-            iv to data
-        }.getOrNull()
+    private fun encrypt(value: String): Pair<String, String> {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val encrypted = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
+        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val data = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        return iv to data
     }
 
     private fun decrypt(iv: String?, data: String?): String? {
@@ -55,10 +53,8 @@ class SpotifyTokenStore(context: Context) {
         if (spDc.isNullOrBlank()) {
             editor.remove("sp_dc_iv").remove("sp_dc_data")
         } else {
-            val pair = encrypt(spDc.trim())
-            if (pair != null) {
-                editor.putString("sp_dc_iv", pair.first).putString("sp_dc_data", pair.second)
-            }
+            val (iv, data) = encrypt(spDc.trim())
+            editor.putString("sp_dc_iv", iv).putString("sp_dc_data", data)
         }
         editor.apply()
     }
@@ -74,10 +70,8 @@ class SpotifyTokenStore(context: Context) {
         if (token.isNullOrBlank()) {
             editor.remove("access_token_iv").remove("access_token_data")
         } else {
-            val pair = encrypt(token.trim())
-            if (pair != null) {
-                editor.putString("access_token_iv", pair.first).putString("access_token_data", pair.second)
-            }
+            val (iv, data) = encrypt(token.trim())
+            editor.putString("access_token_iv", iv).putString("access_token_data", data)
         }
         editor.putLong("expires_at_ms", expiresAtMs)
         editor.putBoolean("is_guest", isGuest)

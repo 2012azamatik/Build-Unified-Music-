@@ -29,15 +29,16 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
         private const val API = "https://api.spotify.com/v1"
         private const val TOKEN_URL = "https://open.spotify.com/get_access_token?reason=transport&productType=web_player"
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        private val lock = Any()
     }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    @Synchronized
-    private fun ensureTokenSync(): String {
+    private fun ensureTokenSync(): String = synchronized(lock) {
         val now = System.currentTimeMillis()
         val existingToken = store.getAccessToken()
         val expiresAt = store.getExpiresAtMs()
@@ -78,7 +79,7 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
                     ?: throw IllegalStateException("Empty token from Spotify")
                 
                 val expiresTimestamp = json.optLong("accessTokenExpirationTimestampMs", 0L)
-                    .takeIf { it > 0L } ?: (now + 3600_1000L)
+                    .takeIf { it > 0L } ?: (now + 3600_000L)
 
                 val guest = spDc.isNullOrBlank()
                 store.putAccessToken(token, expiresTimestamp, guest)
@@ -104,7 +105,7 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
                 ?: json.optString("access_token").takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException("Empty guest token")
             val expiresTimestamp = json.optLong("accessTokenExpirationTimestampMs", 0L)
-                .takeIf { it > 0L } ?: (System.currentTimeMillis() + 3600_1000L)
+                .takeIf { it > 0L } ?: (System.currentTimeMillis() + 3600_000L)
             store.putAccessToken(token, expiresTimestamp, true)
             return token
         }
@@ -126,13 +127,13 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
             .build()
         client.newCall(req).execute().use { resp ->
             if (resp.code == 401 && retry) {
-                val spDc = store.getSpDc()
-                if (!spDc.isNullOrBlank()) {
-                    Log.w("SpotifyApi", "API 401 received with sp_dc, clearing sp_dc and retrying as guest")
-                    store.putSpDc(null)
-                }
+                // Инвалидируем только access token; sp_dc сохраняем для повторного запроса.
+                Log.w("SpotifyApi", "API 401, invalidating access token and retrying once with saved sp_dc")
                 store.putAccessToken(null, 0L, true)
                 return getApiUrl(url, false)
+            }
+            if (resp.code == 401) {
+                throw IllegalStateException("Spotify API 401: unauthorized (saved sp_dc may be invalid)")
             }
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Spotify HTTP ${resp.code}")
@@ -168,7 +169,7 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
 
     suspend fun fetchSavedTracks(): List<SpotifyTrack> = withContext(Dispatchers.IO) {
         runCatching { fetchAllPages("/me/tracks?limit=50", ::tracks) }
-            .getOrElse { searchTracks("top hits 2026") }
+            .getOrThrow()
     }
 
     suspend fun fetchPlaylistTracks(playlistId: String): List<SpotifyTrack> = withContext(Dispatchers.IO) {

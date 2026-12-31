@@ -38,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val SPOTIFY_MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 private const val SPOTIFY_DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -72,29 +73,33 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
         errorText = null
         statusText = "Проверяем подключение к Spotify…"
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    store.putSpDc(value)
-                    store.putAccessToken(null, 0L, false)
-                    SpotifyApi(store).getValidAccessToken()
-                    if (store.getSpDc().isNullOrBlank() || store.isGuest()) {
-                        throw IllegalStateException("Spotify отклонил cookie sp_dc (401 или истёк срок). Войдите заново и попробуйте снова")
+            var result: Boolean? = null
+            try {
+                result = withTimeoutOrNull(15_000) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            store.putSpDc(value)
+                            store.putAccessToken(null, 0L, false)
+                            SpotifyApi(store).getValidAccessToken()
+                            if (store.getSpDc().isNullOrBlank() || store.isGuest()) {
+                                throw IllegalStateException("Spotify отклонил cookie sp_dc (401 или истёк срок). Войдите заново и попробуйте снова")
+                            }
+                            true
+                        }.getOrDefault(false)
                     }
-                    true
                 }
+            } finally {
+                isChecking = false
             }
-            isChecking = false
-            result.onSuccess {
+            if (result == true) {
                 attemptFinished.set(true)
                 statusText = "Подключено!"
                 CookieManager.getInstance().removeAllCookies(null)
                 Toast.makeText(context, "Spotify успешно подключён!", Toast.LENGTH_LONG).show()
                 onDismiss()
-            }.onFailure { err ->
-                store.putSpDc(null)
-                store.putAccessToken(null, 0L, true)
+            } else {
                 statusText = ""
-                errorText = err.message ?: "Ошибка проверки cookie Spotify"
+                errorText = "Таймаут или ошибка проверки cookie Spotify"
             }
         }
     }
@@ -120,7 +125,8 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
             while (true) {
                 val cookie = findSpotifyDcCookie()
                 if (!cookie.isNullOrBlank() && !attemptFinished.get()) finishWithSpDc(cookie)
-                delay(2500L)
+                if (attemptFinished.get()) break
+                delay(4000L)
             }
         }
     }
