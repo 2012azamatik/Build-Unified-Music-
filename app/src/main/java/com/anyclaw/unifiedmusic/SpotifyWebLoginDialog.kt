@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -199,7 +200,27 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(
                                 onClick = {
-                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/"))) }
+                                    val url = Uri.parse("https://open.spotify.com/")
+                                    try {
+                                        val customTabsIntent = CustomTabsIntent.Builder()
+                                            .setShowTitle(true)
+                                            .build()
+                                        customTabsIntent.launchUrl(context, url)
+                                    } catch (e: Exception) {
+                                        // Fallback: explicitly find a browser (avoid routing to Spotify app)
+                                        val browserIntent = Intent(Intent.ACTION_VIEW, url).apply {
+                                            addCategory(Intent.CATEGORY_BROWSABLE)
+                                        }
+                                        val browsers = context.packageManager.queryIntentActivities(browserIntent, 0)
+                                            .filter { !it.activityInfo.packageName.contains("spotify", ignoreCase = true) }
+                                        if (browsers.isNotEmpty()) {
+                                            browserIntent.setPackage(browsers.first().activityInfo.packageName)
+                                        }
+                                        runCatching { context.startActivity(browserIntent) }
+                                            .onFailure { err ->
+                                                errorText = "Не удалось открыть браузер: ${err.message ?: "неизвестная ошибка"}"
+                                            }
+                                    }
                                 },
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
                                 shape = RoundedCornerShape(16.dp)
