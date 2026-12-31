@@ -4,14 +4,18 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import android.webkit.ConsoleMessage
+import androidx.annotation.RequiresApi
 import android.webkit.CookieManager
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -265,15 +269,18 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                                             webViewClient = object : WebViewClient() {
                                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                                     isLoading = true
+                                                    Log.d("SpotifyLogin", "WebView onPageStarted: $url")
                                                 }
 
                                                 override fun onPageFinished(view: WebView?, url: String?) {
                                                     isLoading = false
                                                     runCatching { CookieManager.getInstance().flush() }
                                                     val u = url ?: ""
+                                                    Log.d("SpotifyLogin", "WebView onPageFinished: $url")
                                                     if (u.isBlank() || u == "about:blank") {
                                                         if (blankReloads < 2) {
                                                             blankReloads++
+                                                            Log.w("SpotifyLogin", "WebView blank page, reload attempt $blankReloads")
                                                             view?.reload()
                                                         } else {
                                                             errorText = "Не удалось загрузить страницу Spotify. Нажмите «Обновить», включите «Режим ПК» или используйте вкладку «sp_dc»."
@@ -284,15 +291,39 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                                                     findSpotifyDcCookie()?.let { finishWithSpDc(it) }
                                                 }
 
+                                                @Suppress("DEPRECATION")
                                                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                                                     if (request?.isForMainFrame == true) {
                                                         isLoading = false
-                                                        Log.e("SpotifyLogin", "WebView error: ${error?.description}")
+                                                        val code = error?.errorCode ?: -1
+                                                        val desc = error?.description ?: "unknown"
+                                                        Log.e("SpotifyLogin", "WebView onReceivedError mainFrame: url=${request.url} code=$code desc=$desc")
+                                                        errorText = "Ошибка загрузки: $desc (код $code)"
                                                     }
+                                                }
+
+                                                @RequiresApi(Build.VERSION_CODES.M)
+                                                override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                                                    if (request?.isForMainFrame == true) {
+                                                        val code = errorResponse?.statusCode ?: -1
+                                                        val url = request.url.toString()
+                                                        Log.e("SpotifyLogin", "WebView onReceivedHttpError mainFrame: url=$url status=$code")
+                                                        if (code >= 400) {
+                                                            errorText = "HTTP ошибка $code при загрузке Spotify"
+                                                        }
+                                                    }
+                                                }
+
+                                                @RequiresApi(Build.VERSION_CODES.O)
+                                                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                                    val didCrash = detail?.didCrash() ?: false
+                                                    Log.e("SpotifyLogin", "WebView onRenderProcessGone: didCrash=$didCrash")
+                                                    return didCrash
                                                 }
 
                                                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                                                     val u = url ?: return false
+                                                    Log.d("SpotifyLogin", "WebView shouldOverrideUrlLoading: $u")
                                                     if (u.startsWith("spotify://") || u.startsWith("intent://") || u.startsWith("market://")) {
                                                         runCatching {
                                                             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
