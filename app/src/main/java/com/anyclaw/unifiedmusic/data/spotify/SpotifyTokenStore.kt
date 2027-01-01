@@ -19,13 +19,16 @@ class SpotifyTokenStore(context: Context) {
         }
     }
 
-    private fun encrypt(value: String): Pair<String, String> {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val encrypted = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
-        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-        val data = Base64.encodeToString(encrypted, Base64.NO_WRAP)
-        return iv to data
+    private fun encrypt(value: String): Pair<String, String>? {
+        return runCatching {
+            val key = getOrCreateKey() ?: return@runCatching null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val encrypted = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
+            val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val data = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            iv to data
+        }.getOrNull()
     }
 
     private fun decrypt(iv: String?, data: String?): String? {
@@ -53,7 +56,8 @@ class SpotifyTokenStore(context: Context) {
         if (spDc.isNullOrBlank()) {
             editor.remove("sp_dc_iv").remove("sp_dc_data")
         } else {
-            val (iv, data) = encrypt(spDc.trim())
+            val encrypted = encrypt(spDc.trim()) ?: return
+            val (iv, data) = encrypted
             editor.putString("sp_dc_iv", iv).putString("sp_dc_data", data)
         }
         editor.apply()
@@ -70,7 +74,8 @@ class SpotifyTokenStore(context: Context) {
         if (token.isNullOrBlank()) {
             editor.remove("access_token_iv").remove("access_token_data")
         } else {
-            val (iv, data) = encrypt(token.trim())
+            val encrypted = encrypt(token.trim()) ?: return
+            val (iv, data) = encrypted
             editor.putString("access_token_iv", iv).putString("access_token_data", data)
         }
         editor.putLong("expires_at_ms", expiresAtMs)
@@ -81,6 +86,63 @@ class SpotifyTokenStore(context: Context) {
     fun getExpiresAtMs(): Long = prefs.getLong("expires_at_ms", 0L)
     fun isGuest(): Boolean = prefs.getBoolean("is_guest", true)
 
+    // PKCE / Authorization Code Flow
+    fun putRefreshToken(token: String?) {
+        val editor = prefs.edit()
+        if (token.isNullOrBlank()) {
+            editor.remove("refresh_token_iv").remove("refresh_token_data")
+        } else {
+            val encrypted = encrypt(token.trim()) ?: return
+            val (iv, data) = encrypted
+            editor.putString("refresh_token_iv", iv).putString("refresh_token_data", data)
+        }
+        editor.apply()
+    }
+
+    fun getRefreshToken(): String? {
+        val iv = prefs.getString("refresh_token_iv", null)
+        val data = prefs.getString("refresh_token_data", null)
+        return decrypt(iv, data)?.takeIf { it.isNotBlank() }
+    }
+
+    fun putPkceCodeVerifier(verifier: String?) {
+        val editor = prefs.edit()
+        if (verifier.isNullOrBlank()) {
+            editor.remove("pkce_verifier_iv").remove("pkce_verifier_data")
+        } else {
+            val encrypted = encrypt(verifier.trim()) ?: return
+            val (iv, data) = encrypted
+            editor.putString("pkce_verifier_iv", iv).putString("pkce_verifier_data", data)
+        }
+        editor.apply()
+    }
+
+    fun getPkceCodeVerifier(): String? {
+        val iv = prefs.getString("pkce_verifier_iv", null)
+        val data = prefs.getString("pkce_verifier_data", null)
+        return decrypt(iv, data)?.takeIf { it.isNotBlank() }
+    }
+
+    fun putPkceState(state: String?) {
+        val editor = prefs.edit()
+        if (state.isNullOrBlank()) {
+            editor.remove("pkce_state_iv").remove("pkce_state_data")
+        } else {
+            val encrypted = encrypt(state.trim()) ?: return
+            val (iv, data) = encrypted
+            editor.putString("pkce_state_iv", iv).putString("pkce_state_data", data)
+        }
+        editor.apply()
+    }
+
+    fun getPkceState(): String? {
+        val iv = prefs.getString("pkce_state_iv", null)
+        val data = prefs.getString("pkce_state_data", null)
+        return decrypt(iv, data)?.takeIf { it.isNotBlank() }
+    }
+
+    fun isPkceAuthenticated(): Boolean = getRefreshToken() != null
+
     fun clear() {
         prefs.edit().clear().apply()
         runCatching {
@@ -88,21 +150,23 @@ class SpotifyTokenStore(context: Context) {
         }
     }
 
-    private fun getOrCreateKey(): SecretKey {
-        val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val existingKey = keyStore.getKey("unified_music_spotify_token", null) as? SecretKey
-        if (existingKey != null) return existingKey
+    private fun getOrCreateKey(): SecretKey? {
+        return runCatching {
+            val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val existingKey = keyStore.getKey("unified_music_spotify_token", null) as? SecretKey
+            if (existingKey != null) return@runCatching existingKey
 
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                "unified_music_spotify_token",
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            generator.init(
+                KeyGenParameterSpec.Builder(
+                    "unified_music_spotify_token",
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .build()
             )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .build()
-        )
-        return generator.generateKey()
+            generator.generateKey()
+        }.getOrNull()
     }
 }

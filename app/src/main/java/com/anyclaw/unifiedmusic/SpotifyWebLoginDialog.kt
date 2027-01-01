@@ -19,6 +19,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -215,6 +216,24 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(
                                 onClick = {
+                                    val api = SpotifyApi(store)
+                                    val codeVerifier = api.generateCodeVerifier()
+                                    val state = api.generateState()
+                                    val codeChallenge = api.generateCodeChallenge(codeVerifier)
+                                    store.putPkceCodeVerifier(codeVerifier)
+                                    store.putPkceState(state)
+                                    val authorizeUrl = api.buildAuthorizeUrl(state, codeChallenge)
+                                    runCatching {
+                                        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(authorizeUrl))
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954), contentColor = Color.Black)
+                            ) { Text("Войти в Spotify через браузер (Custom Tabs, PKCE)", color = Color.Black, fontSize = 15.sp) }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = {
                                     runCatching { openSpotifyInBrowser(context) }
                                 },
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
@@ -324,7 +343,16 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                                                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                                                     val u = url ?: return false
                                                     Log.d("SpotifyLogin", "WebView shouldOverrideUrlLoading: $u")
-                                                    if (u.startsWith("spotify://") || u.startsWith("intent://") || u.startsWith("market://")) {
+                                                    if (u.startsWith("intent://")) {
+                                                        runCatching {
+                                                            val intent = Intent.parseUri(u, Intent.URI_INTENT_SCHEME)
+                                                            if (intent.resolveActivity(ctx.packageManager) != null) {
+                                                                ctx.startActivity(intent)
+                                                            }
+                                                        }
+                                                        return true
+                                                    }
+                                                    if (u.startsWith("spotify://") || u.startsWith("market://")) {
                                                         runCatching {
                                                             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
                                                         }

@@ -11,6 +11,7 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import java.util.concurrent.atomic.AtomicBoolean
 import com.anyclaw.unifiedmusic.data.auth.YandexTokenStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -112,8 +113,15 @@ private fun decodeSampledArtwork(bytes: ByteArray, maxSizePx: Int = 192): ImageB
 }
 
 class MainActivity : ComponentActivity() {
+    // Состояние PKCE-обратного звонка (Custom Tabs / системный браузер),
+    // делится с composable-интерфейсом для обмена кода на токены.
+    val pkceCallbackCode = mutableStateOf<String?>(null)
+    val pkceCallbackState = mutableStateOf<String?>(null)
+    val pkceCallbackError = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleSpotifyCallback(intent)
         Glass.load(this)
         setContent {
             MaterialTheme(
@@ -126,10 +134,35 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = AppBackground) {
-                    UnifiedMusicApp()
+                    UnifiedMusicApp(
+                        pkceCallbackCode = pkceCallbackCode,
+                        pkceCallbackState = pkceCallbackState,
+                        pkceCallbackError = pkceCallbackError
+                    )
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleSpotifyCallback(intent)
+    }
+
+    private fun handleSpotifyCallback(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme != "muzon" || uri.host != "spotify" || uri.path != "/callback") return
+        // Защита от повторного использования authorization code: если уже авторизованы — игнорируем.
+        val store = SpotifyTokenStore(this)
+        if (store.isPkceAuthenticated()) {
+            runCatching { intent.setData(null) }
+            return
+        }
+        pkceCallbackError.value = uri.getQueryParameter("error")
+        pkceCallbackCode.value = uri.getQueryParameter("code")
+        pkceCallbackState.value = uri.getQueryParameter("state")
+        // Очищаем URI, чтобы повторное использование одного и того же кода было невозможно.
+        runCatching { intent.setData(null) }
     }
 }
 
@@ -165,7 +198,11 @@ private fun rememberMusicController(): MediaController? {
 }
 
 @Composable
-private fun UnifiedMusicApp() {
+private fun UnifiedMusicApp(
+    pkceCallbackCode: MutableState<String?>,
+    pkceCallbackState: MutableState<String?>,
+    pkceCallbackError: MutableState<String?>,
+) {
     val context = LocalContext.current
     val controller = rememberMusicController()
     val preferences = remember {
@@ -212,9 +249,10 @@ private fun UnifiedMusicApp() {
     val spStore = remember { SpotifyTokenStore(context) }
     var spToken by remember { mutableStateOf(spStore.getAccessToken()) }
     var spIsGuest by remember { mutableStateOf(spStore.isGuest()) }
-    var spHasDc by remember { mutableStateOf(spStore.getSpDc() != null) }
+    var spHasDc by remember { mutableStateOf(spStore.getSpDc() != null || spStore.isPkceAuthenticated()) }
     var showSpDialog by remember { mutableStateOf(false) }
     val spApi = remember { SpotifyApi(spStore) }
+
     var spSavedTracks by remember { mutableStateOf<List<SpotifyTrack>>(emptyList()) }
     var spSearchTracks by remember { mutableStateOf<List<SpotifyTrack>>(emptyList()) }
     var spPlaylists by remember { mutableStateOf<List<SpotifyPlaylist>>(emptyList()) }
@@ -490,6 +528,73 @@ private fun UnifiedMusicApp() {
             if (requestId != spotifyHomeRequestId) return@launch
             result.onFailure { spotifyHomeError = it.message ?: "Ошибка Spotify" }
             spotifyHomeLoading = false
+        }
+    }
+
+    val pkceExchangeInProgress = remember { AtomicBoolean(false) }
+
+    LaunchedEffect(pkceCallbackCode.value) {
+        val code = pkceCallbackCode.value
+        val state = pkceCallbackState.value
+        val error = pkceCallbackError.value
+        if (error != null) {
+            spotifyHomeError = "Ошибка Spotify (PKCE): $error"
+            pkceCallbackCode.value = null
+            pkceCallbackState.value = null
+            pkceCallbackError.value = null
+            return@LaunchedEffect
+        }
+        if (code.isNullOrBlank()) return@LaunchedEffect
+        if (!pkceExchangeInProgress.compareAndSet(false, true)) {
+            // Защита от параллельного обмена: новый callback не запускает второй обмен.
+            pkceCallbackCode.value = null
+            pkceCallbackState.value = null
+            pkceCallbackError.value = null
+            return@LaunchedEffect
+        }
+        try {
+            if (spStore.isPkceAuthenticated()) {
+                spStore.putPkceCodeVerifier(null)
+                spStore.putPkceState(null)
+                pkceCallbackCode.value = null
+                pkceCallbackState.value = null
+                pkceCallbackError.value = null
+                return@LaunchedEffect
+            }
+            // Защита от повторного/параллельного обмена одного authorization code.
+            pkceCallbackCode.value = null
+            val storedState = spStore.getPkceState()
+            val codeVerifier = spStore.getPkceCodeVerifier()
+            if (storedState == null || storedState != state || codeVerifier == null) {
+                spotifyHomeError = "Ошибка Spotify (PKCE): несовпадение состояния (state)"
+                spStore.putPkceCodeVerifier(null)
+                spStore.putPkceState(null)
+                pkceCallbackCode.value = null
+                pkceCallbackState.value = null
+                pkceCallbackError.value = null
+                return@LaunchedEffect
+            }
+            runCatching {
+                spApi.exchangeCodeForTokens(code, codeVerifier)
+            }.onSuccess {
+                spStore.putPkceCodeVerifier(null)
+                spStore.putPkceState(null)
+                spToken = spStore.getAccessToken()
+                spIsGuest = spStore.isGuest()
+                spHasDc = spStore.getSpDc() != null || spStore.isPkceAuthenticated()
+                spotifyHomeError = null
+                loadSpotifyHome()
+                showSpDialog = false
+            }.onFailure { err ->
+                spStore.putPkceCodeVerifier(null)
+                spStore.putPkceState(null)
+                spotifyHomeError = "Ошибка Spotify (PKCE): ${err.message ?: err}"
+            }
+            pkceCallbackCode.value = null
+            pkceCallbackState.value = null
+            pkceCallbackError.value = null
+        } finally {
+            pkceExchangeInProgress.set(false)
         }
     }
 
@@ -1533,7 +1638,7 @@ private fun UnifiedMusicApp() {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Text(text = "Spotify", color = Color(0xFF1DB954), fontWeight = FontWeight.Bold, fontSize = 19.sp)
                             Spacer(Modifier.height(6.dp))
-                            val hasDc = spStore.getSpDc() != null
+                            val hasDc = spStore.getSpDc() != null || spStore.isPkceAuthenticated()
                             Text(text = if (hasDc) "Вход выполнен (Личный аккаунт)" else "Гостевой режим (Публичный доступ)", color = if (hasDc) Color(0xFF4ADE80) else TextSecondary, fontSize = 13.sp)
                             Spacer(Modifier.height(10.dp))
                             Button(

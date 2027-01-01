@@ -1,12 +1,18 @@
 package com.anyclaw.unifiedmusic.data.spotify
 
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 data class SpotifyPlaylist(
@@ -29,9 +35,103 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
         private const val API = "https://api.spotify.com/v1"
         private const val TOKEN_URL = "https://open.spotify.com/get_access_token?reason=transport&productType=web_player"
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        // Авторизация через Spotify Developer Dashboard.
+        // Зарегистрируйте приложение на https://developer.spotify.com/dashboard
+        // и вставьте реальный client_id вместо placeholder ниже.
+        private const val SPOTIFY_PKCE_CLIENT_ID = "8a491a21b24c49e1bf682928717fa1b8"
+        private const val SPOTIFY_PKCE_REDIRECT_URI = "muzon://spotify/callback"
+        private const val SPOTIFY_SCOPES = "user-read-private user-read-email playlist-read-private user-library-read user-library-modify streaming user-read-playback-state user-modify-playback-state user-read-currently-playing"
         private val lock = Any()
+        
+        // OAuth / PKCE endpoints
+        private const val AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
+        private const val TOKEN_ENDPOINT = "https://accounts.spotify.com/api/token"
     }
 
+    // ---------- PKCE ----------
+    
+    fun generateCodeVerifier(): String {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    fun generateCodeChallenge(verifier: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(StandardCharsets.UTF_8))
+        return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    fun generateState(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    fun buildAuthorizeUrl(state: String, codeChallenge: String): String {
+        val params = mapOf(
+            "client_id" to SPOTIFY_PKCE_CLIENT_ID,
+            "response_type" to "code",
+            "redirect_uri" to SPOTIFY_PKCE_REDIRECT_URI,
+            "code_challenge" to codeChallenge,
+            "code_challenge_method" to "S256",
+            "scope" to SPOTIFY_SCOPES,
+            "state" to state
+        )
+        val qs = params.entries.joinToString("&") { it.key + "=" + URLEncoder.encode(it.value, StandardCharsets.UTF_8.name()) }
+        return AUTHORIZE_URL + "?" + qs
+    }
+
+    suspend fun exchangeCodeForTokens(code: String, codeVerifier: String): String {
+        val req = Request.Builder()
+            .url(TOKEN_ENDPOINT)
+            .post(
+                FormBody.Builder()
+                    .add("grant_type", "authorization_code")
+                    .add("code", code)
+                    .add("redirect_uri", SPOTIFY_PKCE_REDIRECT_URI)
+                    .add("client_id", SPOTIFY_PKCE_CLIENT_ID)
+                    .add("code_verifier", codeVerifier)
+                    .build()
+            )
+            .build()
+        return withContext(Dispatchers.IO) {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("Spotify token exchange failed HTTP ${resp.code}")
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val token = json.optString("access_token").takeIf { it.isNotBlank() } ?: throw IllegalStateException("Empty access token")
+                val expiresIn = json.optLong("expires_in", 3600L)
+                val refreshToken = json.optString("refresh_token", null)
+                store.putAccessToken(token, System.currentTimeMillis() + expiresIn * 1000L, false)
+                if (refreshToken?.isNotBlank() == true) store.putRefreshToken(refreshToken)
+                token
+            }
+        }
+    }
+
+    private fun refreshPkceToken(): String {
+        val refreshToken = store.getRefreshToken() ?: throw IllegalStateException("No PKCE refresh token")
+        val req = Request.Builder()
+            .url(TOKEN_ENDPOINT)
+            .post(
+                FormBody.Builder()
+                    .add("grant_type", "refresh_token")
+                    .add("refresh_token", refreshToken)
+                    .add("client_id", SPOTIFY_PKCE_CLIENT_ID)
+                    .build()
+            )
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Spotify PKCE refresh failed HTTP ${resp.code}")
+            val json = JSONObject(resp.body?.string().orEmpty())
+            val token = json.optString("access_token").takeIf { it.isNotBlank() } ?: throw IllegalStateException("Empty access token")
+            val expiresIn = json.optLong("expires_in", 3600L)
+            val newRefresh = json.optString("refresh_token", null)
+            store.putAccessToken(token, System.currentTimeMillis() + expiresIn * 1000L, false)
+            if (newRefresh?.isNotBlank() == true) store.putRefreshToken(newRefresh) else store.putRefreshToken(refreshToken)
+            return token
+        }
+    }
+    
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -44,6 +144,15 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
         val expiresAt = store.getExpiresAtMs()
         val spDc = store.getSpDc()
         val isGuest = store.isGuest()
+
+        // PKCE режим имеет приоритет — официальный Authorization Code + PKCE.
+        if (store.isPkceAuthenticated()) {
+            val existingToken = store.getAccessToken()
+            if (!existingToken.isNullOrBlank() && now < expiresAt - 30_000) {
+                return existingToken
+            }
+            return refreshPkceToken()
+        }
 
         // Если токен валиден (с запасом 30 секунд) и режим совпадает с наличием sp_dc
         if (!existingToken.isNullOrBlank() && now < expiresAt - 30_000) {
@@ -127,7 +236,17 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
             .build()
         client.newCall(req).execute().use { resp ->
             if (resp.code == 401 && retry) {
-                // Инвалидируем только access token; sp_dc сохраняем для повторного запроса.
+                if (store.isPkceAuthenticated()) {
+                    // PKCE: не превращаем сессию в guest, пытаемся обновить access token через refresh token.
+                    val refreshed = runCatching { refreshPkceToken() }.getOrNull()
+                    if (refreshed != null) {
+                        return getApiUrl(url, false)
+                    }
+                    store.putAccessToken(null, 0L, false)
+                    store.putRefreshToken(null)
+                    throw IllegalStateException("Spotify PKCE refresh failed")
+                }
+                // Legacy sp_dc/guest: инвалидируем только access token; sp_dc сохраняем.
                 Log.w("SpotifyApi", "API 401, invalidating access token and retrying once with saved sp_dc")
                 store.putAccessToken(null, 0L, true)
                 return getApiUrl(url, false)
