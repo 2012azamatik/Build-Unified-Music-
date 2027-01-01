@@ -100,9 +100,9 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
                 val json = JSONObject(resp.body?.string().orEmpty())
                 val token = json.optString("access_token").takeIf { it.isNotBlank() } ?: throw IllegalStateException("Empty access token")
                 val expiresIn = json.optLong("expires_in", 3600L)
-                val refreshToken = json.optString("refresh_token", null)
+                val refreshToken = json.optString("refresh_token")
                 store.putAccessToken(token, System.currentTimeMillis() + expiresIn * 1000L, false)
-                if (refreshToken?.isNotBlank() == true) store.putRefreshToken(refreshToken)
+                if (refreshToken.isNotBlank()) store.putRefreshToken(refreshToken)
                 token
             }
         }
@@ -125,9 +125,9 @@ class SpotifyApi(private val store: SpotifyTokenStore) {
             val json = JSONObject(resp.body?.string().orEmpty())
             val token = json.optString("access_token").takeIf { it.isNotBlank() } ?: throw IllegalStateException("Empty access token")
             val expiresIn = json.optLong("expires_in", 3600L)
-            val newRefresh = json.optString("refresh_token", null)
+            val newRefresh = json.optString("refresh_token")
             store.putAccessToken(token, System.currentTimeMillis() + expiresIn * 1000L, false)
-            if (newRefresh?.isNotBlank() == true) store.putRefreshToken(newRefresh) else store.putRefreshToken(refreshToken)
+            if (newRefresh.isNotBlank()) store.putRefreshToken(newRefresh) else store.putRefreshToken(refreshToken)
             return token
         }
     }

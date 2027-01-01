@@ -1,5 +1,6 @@
 package com.anyclaw.unifiedmusic
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -288,14 +289,14 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                                             webViewClient = object : WebViewClient() {
                                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                                     isLoading = true
-                                                    Log.d("SpotifyLogin", "WebView onPageStarted: $url")
+                                                    Log.d("SpotifyLogin", "WebView onPageStarted")
                                                 }
 
                                                 override fun onPageFinished(view: WebView?, url: String?) {
                                                     isLoading = false
                                                     runCatching { CookieManager.getInstance().flush() }
                                                     val u = url ?: ""
-                                                    Log.d("SpotifyLogin", "WebView onPageFinished: $url")
+                                                    Log.d("SpotifyLogin", "WebView onPageFinished")
                                                     if (u.isBlank() || u == "about:blank") {
                                                         if (blankReloads < 2) {
                                                             blankReloads++
@@ -316,7 +317,7 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                                                         isLoading = false
                                                         val code = error?.errorCode ?: -1
                                                         val desc = error?.description ?: "unknown"
-                                                        Log.e("SpotifyLogin", "WebView onReceivedError mainFrame: url=${request.url} code=$code desc=$desc")
+                                                        Log.e("SpotifyLogin", "WebView onReceivedError mainFrame: code=$code desc=$desc")
                                                         errorText = "Ошибка загрузки: $desc (код $code)"
                                                     }
                                                 }
@@ -325,8 +326,7 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                                                 override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
                                                     if (request?.isForMainFrame == true) {
                                                         val code = errorResponse?.statusCode ?: -1
-                                                        val url = request.url.toString()
-                                                        Log.e("SpotifyLogin", "WebView onReceivedHttpError mainFrame: url=$url status=$code")
+                                                        Log.e("SpotifyLogin", "WebView onReceivedHttpError mainFrame: status=$code")
                                                         if (code >= 400) {
                                                             errorText = "HTTP ошибка $code при загрузке Spotify"
                                                         }
@@ -342,7 +342,7 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
 
                                                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                                                     val u = url ?: return false
-                                                    Log.d("SpotifyLogin", "WebView shouldOverrideUrlLoading: $u")
+                                                    Log.d("SpotifyLogin", "WebView shouldOverrideUrlLoading: ${u.substringBefore(':')}")
                                                     if (u.startsWith("intent://")) {
                                                         runCatching {
                                                             val intent = Intent.parseUri(u, Intent.URI_INTENT_SCHEME)
@@ -364,24 +364,20 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
 
                                             webChromeClient = object : WebChromeClient() {
                                                 override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
-                                                    Log.d("SpotifyLogin", "WebView console: ${message?.message()} [${message?.sourceId()}:${message?.lineNumber()}]")
                                                     return true
                                                 }
 
                                                 override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                                                    Log.d("SpotifyLogin", "WebView JS alert: $message")
                                                     result?.confirm()
                                                     return true
                                                 }
 
                                                 override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                                                    Log.d("SpotifyLogin", "WebView JS confirm: $message")
                                                     result?.confirm()
                                                     return true
                                                 }
 
                                                 override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?): Boolean {
-                                                    Log.d("SpotifyLogin", "WebView JS prompt: $message")
                                                     result?.confirm(defaultValue)
                                                     return true
                                                 }
@@ -467,7 +463,13 @@ private fun openSpotifyInBrowser(context: Context) {
         // опущено: getDefaultBrowserPackageNameAsUser — скрытый API, недоступный в compileSdk.
         intent.setPackage(browsers.first().activityInfo.packageName)
     }
-    context.startActivity(intent)
+    try {
+        context.startActivity(intent)
+    } catch (e: ActivityNotFoundException) {
+        Toast.makeText(context, "Не найден браузер для открытия Spotify", Toast.LENGTH_SHORT).show()
+    } catch (e: Exception) {
+        Toast.makeText(context, "Не удалось открыть Spotify", Toast.LENGTH_SHORT).show()
+    }
 }
 
 private fun findSpotifyDcCookie(): String? {
