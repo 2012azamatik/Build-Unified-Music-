@@ -6,9 +6,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.DrawScope
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.shadow
@@ -30,14 +32,17 @@ fun Modifier.muzonBackground(): Modifier = if (!Glass.on) {
     background(Brush.verticalGradient(listOf(Color(0xFF241A33), Color(0xFF0C0B10), Color(0xFF0C0B10))))
 } else {
     background(Color(0xFF0C0B14)).drawBehind {
-        fun blob(color: Color, x: Float, y: Float, r: Float) {
-            val c = Offset(size.width * x, size.height * y)
-            drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), c, size.width * r),
-                size.width * r, c)
+        fun blob(scope: DrawScope, color: Color, x: Float, y: Float, r: Float) {
+            val c = Offset(scope.size.width * x, scope.size.height * y)
+            scope.drawCircle(
+                brush = Brush.radialGradient(listOf(color, Color.Transparent), c, scope.size.width * r),
+                radius = scope.size.width * r,
+                center = c
+            )
         }
-        blob(Color(0xCC8B5CF6), 0.1f, 0.1f, 0.9f)
-        blob(Color(0x99EC4899), 1f, 0.45f, 0.8f)
-        blob(Color(0x9914B8A6), 0.1f, 0.85f, 0.9f)
+        blob(this, Color(0xCC8B5CF6), 0.1f, 0.1f, 0.9f)
+        blob(this, Color(0x99EC4899), 1f, 0.45f, 0.8f)
+        blob(this, Color(0x9914B8A6), 0.1f, 0.85f, 0.9f)
     }
 }
 
