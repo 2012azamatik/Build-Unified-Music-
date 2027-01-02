@@ -1,2 +1,17 @@
 *.keystore
 *.jks
+
+# Local Android configuration
+local.properties
+
+# AndroidHarness local workspace and backups
+.harness/
+
+# Local IDE files
+.idea/
+*.iml
+
+# Build outputs
+.gradle/
+build/
+**/build/

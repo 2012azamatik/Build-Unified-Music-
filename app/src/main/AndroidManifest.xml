@@ -12,6 +12,9 @@
     <!-- Поддержка воспроизведения при выключенном экране -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Остров воспроизведения поверх других приложений (без root) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <application
         android:roundIcon="@mipmap/ic_launcher_round"
         android:icon="@mipmap/ic_launcher"
@@ -47,6 +50,11 @@
         </service>
 
         <!-- Безопасное открытие скачанного APK -->
+        <service
+            android:name=".IslandOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

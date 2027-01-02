@@ -924,6 +924,11 @@ private fun UnifiedMusicApp() {
         return
     }
 
+    if (screen == "import") {
+        ImportScreen(onBack = { screen = "main" })
+        return
+    }
+
     if (showWelcomeDialog) {
         AlertDialog(
             onDismissRequest = {
@@ -1720,6 +1725,7 @@ private fun UnifiedMusicApp() {
                         Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { clip.setText(androidx.compose.ui.text.AnnotatedString(mixStore.exportJson())); Toast.makeText(context, "JSON скопирован", Toast.LENGTH_SHORT).show() }, modifier = Modifier.weight(1f)) { Text("Экспорт JSON", fontSize = 12.sp) }
                             OutlinedButton(onClick = { impTxt = ""; showImp = true }, modifier = Modifier.weight(1f)) { Text("Импорт JSON", fontSize = 12.sp) }
+                            OutlinedButton(onClick = { screen = "import" }, modifier = Modifier.weight(1f)) { Text("Импорт музыки", fontSize = 12.sp) }
                         }
                         if (showImp) AlertDialog(onDismissRequest = { showImp = false }, title = { Text("Импорт JSON") }, text = { OutlinedTextField(value = impTxt, onValueChange = { impTxt = it }, modifier = Modifier.fillMaxWidth().height(140.dp)) }, confirmButton = { TextButton(onClick = { val n = mixStore.importJson(impTxt); unifiedMixes = mixStore.getAll(); Toast.makeText(context, "Импортировано: $n", Toast.LENGTH_SHORT).show(); showImp = false }) { Text("Импорт") } }, dismissButton = { TextButton(onClick = { showImp = false }) { Text("Отмена") } })
                         if (unifiedMixes.isEmpty()) {
