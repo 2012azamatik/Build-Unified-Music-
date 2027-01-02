@@ -225,6 +225,18 @@ if (connected) {
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
                                 shape = RoundedCornerShape(16.dp)
                             ) { Text("Открыть Spotify в браузере", color = Color.White, fontSize = 15.sp) }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://developer.spotify.com/dashboard/8a491a21b24c49e1bf682928717fa1b8")))
+                                    } catch (e: android.content.ActivityNotFoundException) {
+                                        Toast.makeText(context, "Браузер недоступен", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                shape = RoundedCornerShape(16.dp)
+                            ) { Text("Spotify Developer Dashboard", color = Color.White, fontSize = 15.sp) }
                             Spacer(Modifier.height(16.dp))
                             Text("Совет: если окно входа опять покажется пустым — нажмите «Обновить» или «Режим ПК», а лучше используйте вход через sp_dc.", color = Color(0xFF8E97A3), fontSize = 12.sp, textAlign = TextAlign.Center)
                         }
