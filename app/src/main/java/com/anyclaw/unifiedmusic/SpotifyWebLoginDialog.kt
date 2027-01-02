@@ -58,6 +58,7 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
     var errorText by remember { mutableStateOf<String?>(null) }
     var cookieInput by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var connected by remember { mutableStateOf(false) }
 
     val attemptFinished = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
 
@@ -87,6 +88,7 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
             result.onSuccess {
                 attemptFinished.set(true)
                 statusText = "Подключено!"
+                connected = true
                 CookieManager.getInstance().removeAllCookies(null)
                 Toast.makeText(context, "Spotify успешно подключён!", Toast.LENGTH_LONG).show()
                 onDismiss()
@@ -168,6 +170,25 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
+if (connected) {
+                            Spacer(Modifier.height(18.dp))
+                            Text("Spotify подключён", color = Color(0xFF1ED760), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            Text("Аккаунт Spotify активен. Можно переподключить или закрыть.", color = Color(0xFFB6BDC8), fontSize = 14.sp, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(26.dp))
+                            Button(
+                                onClick = { connected = false; mode = "web"; errorText = null; statusText = "" },
+                                modifier = Modifier.fillMaxWidth().height(52.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1ED760), contentColor = Color.Black)
+                            ) { Text("Переподключить", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                shape = RoundedCornerShape(16.dp)
+                            ) { Text("Закрыть", color = Color.White, fontSize = 15.sp) }
+                        } else {
                             Spacer(Modifier.height(18.dp))
                             Surface(modifier = Modifier.size(88.dp), shape = CircleShape, color = Color(0xFF1ED760)) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -189,7 +210,7 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                                 modifier = Modifier.fillMaxWidth().height(52.dp),
                                 shape = RoundedCornerShape(16.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1ED760), contentColor = Color.Black)
-                            ) { Text("Открыть окно входа Spotify", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+                            ) { Text("Войти через Spotify", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(
                                 onClick = { mode = "cookie"; errorText = null },
@@ -208,6 +229,7 @@ fun SpotifyLoginDialog(onDismiss: () -> Unit) {
                             Text("Совет: если окно входа опять покажется пустым — нажмите «Обновить» или «Режим ПК», а лучше используйте вход через sp_dc.", color = Color(0xFF8E97A3), fontSize = 12.sp, textAlign = TextAlign.Center)
                         }
                     }
+                }
 
                     "web" -> {
                         Column(Modifier.fillMaxSize()) {
