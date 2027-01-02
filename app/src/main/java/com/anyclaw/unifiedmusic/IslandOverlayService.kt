@@ -9,9 +9,9 @@ import android.view.WindowManager
 import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewTreeLifecycleOwner
-import androidx.compose.ui.platform.ViewTreeSavedStateRegistryOwner
-import androidx.compose.ui.platform.ViewTreeViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -44,9 +44,9 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (overlayView == null) {
             val view = ComposeView(this).apply {
-                ViewTreeLifecycleOwner.set(this, this@IslandOverlayService)
-                ViewTreeViewModelStoreOwner.set(this, this@IslandOverlayService)
-                ViewTreeSavedStateRegistryOwner.set(this, this@IslandOverlayService)
+                setViewTreeLifecycleOwner(this@IslandOverlayService)
+                setViewTreeViewModelStoreOwner(this@IslandOverlayService)
+                setViewTreeSavedStateRegistryOwner(this@IslandOverlayService)
                 setContent {
                     Text("Muzon Island", color = Color.White)
                 }
